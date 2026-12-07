@@ -14,6 +14,8 @@ package swarm
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,7 +36,10 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"golang.org/x/sync/errgroup"
 
+	"hexilo/connectors/repo"
 	"hexilo/connectors/website"
+	"hexilo/engine/aiskill"
+	"hexilo/engine/design"
 	"hexilo/engine/heal"
 	"hexilo/engine/llm"
 	"hexilo/engine/mission"
@@ -74,6 +80,16 @@ type Engine struct {
 	// or no Provider: rules only, and a person writes the rest).
 	Writer *heal.Writer
 
+	// Repo runs: only git repositories inside these folders may be read.
+	RepoRoots []string
+	// WorkDir holds temporary clones and checkouts (deleted after use).
+	WorkDir string
+	// Sandbox runs a repo's tests for code fixes; nil means code fixes are
+	// offered as unproven suggestions.
+	Sandbox *Sandbox
+	// Shooter renders built pages for image runs; nil refuses them.
+	Shooter *Shooter
+
 	river *river.Client[pgx.Tx]
 	host  string
 }
@@ -113,11 +129,17 @@ func (e *Engine) Stop(ctx context.Context) error {
 }
 
 // RunRequest starts a run. BudgetUSD < 0 uses the mission's budget; URL
-// overrides a website mission's start URL.
+// overrides a website mission's start URL, Repo a repo mission's folder.
 type RunRequest struct {
 	Mission   string
 	BudgetUSD float64
 	URL       string
+	Repo      string
+	// Image missions: a design path under the roots, or the design itself
+	// (PNG or JPEG bytes), and what the page is for.
+	Image        string
+	ImageData    []byte
+	Instructions string
 }
 
 // StartRun creates a run for a mission and enqueues its map stage in the
@@ -130,6 +152,56 @@ func (e *Engine) StartRun(ctx context.Context, req RunRequest) (int64, error) {
 	if req.URL != "" {
 		var err error
 		if m, err = m.WithURL(req.URL); err != nil {
+			return 0, fmt.Errorf("%w: %v", ErrInvalidRun, err)
+		}
+	}
+	if req.Repo != "" {
+		var err error
+		if m, err = m.WithRepo(req.Repo); err != nil {
+			return 0, fmt.Errorf("%w: %v", ErrInvalidRun, err)
+		}
+	}
+	if len(req.ImageData) > 0 || req.Image != "" || req.Instructions != "" {
+		image := req.Image
+		if len(req.ImageData) > 0 {
+			img, err := design.Decode(req.ImageData)
+			if err != nil {
+				return 0, fmt.Errorf("%w: %v", ErrInvalidRun, err)
+			}
+			png := design.PNG(img)
+			sum := sha256.Sum256(png)
+			key := hex.EncodeToString(sum[:])
+			if err := e.Files.Put(ctx, UploadKey(key), bytes.NewReader(png)); err != nil {
+				return 0, err
+			}
+			image = "upload:" + key
+		}
+		var err error
+		if m, err = m.WithImage(image, req.Instructions); err != nil {
+			return 0, fmt.Errorf("%w: %v", ErrInvalidRun, err)
+		}
+	}
+	if m.Source.Type == "image" {
+		if e.Shooter == nil {
+			return 0, fmt.Errorf("%w: building from an image needs Docker and the browser skill image", ErrInvalidRun)
+		}
+		if e.provider() == nil {
+			return 0, fmt.Errorf("%w: building from an image needs a model (SWARM_LLM_PROVIDER)", ErrInvalidRun)
+		}
+		if m.Source.Image == "" {
+			return 0, fmt.Errorf("%w: upload a design image", ErrInvalidRun)
+		}
+		if !strings.HasPrefix(m.Source.Image, "upload:") {
+			if _, err := resolveFile(e.RepoRoots, m.Source.Image); err != nil {
+				return 0, fmt.Errorf("%w: %v", ErrInvalidRun, err)
+			}
+		}
+	}
+	if m.Source.Type == "repo" {
+		if m.Source.Path == "" {
+			return 0, fmt.Errorf("%w: mission %q needs a repo path", ErrInvalidRun, m.Name)
+		}
+		if _, err := repo.Resolve(e.RepoRoots, m.Source.Path); err != nil {
 			return 0, fmt.Errorf("%w: %v", ErrInvalidRun, err)
 		}
 	}
@@ -177,8 +249,11 @@ func (e *Engine) MissionList() []*mission.Mission {
 }
 
 // hiveIdentity names the hive a mission works on. An inline list belongs to
-// its mission; a website is its origin (scheme + host).
+// its mission; a website is its origin (scheme + host); a repo its path.
 func hiveIdentity(m *mission.Mission) (kind, key string) {
+	if m.Source.Type == "repo" {
+		return "repo", "repo:" + strings.TrimSuffix(filepath.ToSlash(filepath.Clean(m.Source.Path)), "/")
+	}
 	if m.Source.Type == "website" {
 		if u, err := url.Parse(m.Source.URL); err == nil {
 			return "website", strings.ToLower(u.Scheme + "://" + u.Host)
@@ -293,8 +368,13 @@ func (e *Engine) mapRun(ctx context.Context, runID int64) error {
 	if err := store.SetRunState(ctx, e.Store.Pool, runID, store.RunMapping); err != nil {
 		return err
 	}
-	if m.Source.Type == "website" {
+	switch m.Source.Type {
+	case "website":
 		e.Store.Log(ctx, runID, "info", "Crawling "+m.Source.URL+" (robots.txt first, then politely)")
+	case "repo":
+		e.Store.Log(ctx, runID, "info", "Reading repository "+m.Source.Path)
+	case "image":
+		e.Store.Log(ctx, runID, "info", "The queen is reading the design")
 	}
 
 	var cells []store.NewCell
@@ -303,6 +383,10 @@ func (e *Engine) mapRun(ctx context.Context, runID int64) error {
 		cells, err = e.mapList(ctx, runID, m)
 	case "website":
 		cells, err = e.mapWebsite(ctx, runID, m)
+	case "repo":
+		cells, err = e.mapRepo(ctx, runID, m)
+	case "image":
+		cells, err = e.mapImage(ctx, run, m)
 	default:
 		err = fmt.Errorf("source type %q has no connector yet", m.Source.Type)
 	}
@@ -316,6 +400,10 @@ func (e *Engine) mapRun(ctx context.Context, runID int64) error {
 	}
 	if err != nil {
 		return err
+	}
+	// Version 1 of the queen's broadcast, before any bee claims a cell.
+	if err := e.firstBroadcast(ctx, run, m, len(cells)); err != nil {
+		return fmt.Errorf("first broadcast: %w", err)
 	}
 
 	return pgx.BeginFunc(ctx, e.Store.Pool, func(tx pgx.Tx) error {
@@ -348,7 +436,11 @@ func (e *Engine) mapList(ctx context.Context, runID int64, m *mission.Mission) (
 		if err := e.Files.Put(ctx, ref, strings.NewReader(c.Content)); err != nil {
 			return nil, err
 		}
-		cells = append(cells, store.NewCell{Key: c.Key, Type: m.Cell, Ref: ref, Context: c.Context, Demand: m.Demand(c)})
+		cctx := c.Context
+		if cctx == nil {
+			cctx = map[string]any{} // the column is NOT NULL
+		}
+		cells = append(cells, store.NewCell{Key: c.Key, Type: m.Cell, Ref: ref, Context: cctx, Demand: m.Demand(c)})
 	}
 	return cells, nil
 }
@@ -477,6 +569,7 @@ func (e *Engine) scanRun(ctx context.Context, runID int64) error {
 		slog.Warn("recovered stale cell claims", "run", runID, "cells", n)
 	}
 
+	h := &hive{e: e, runID: runID, m: m, skills: map[string]*skill.Skill{}, queenBudget: e.queenBudget(run, "escalation")}
 	skills := make([]*skill.Skill, 0, len(m.Skills))
 	for _, name := range m.Skills {
 		s, ok := e.Skills.Get(name)
@@ -484,7 +577,34 @@ func (e *Engine) scanRun(ctx context.Context, runID int64) error {
 			return fmt.Errorf("skill %q is not installed on this engine", name)
 		}
 		skills = append(skills, s)
+		h.skills[name] = s
 	}
+
+	// AI skills spend the run's budget, paced like the queen's calls.
+	budget := newPacedBudget(&store.RunBudget{
+		Store: e.Store, RunID: runID, Role: llm.RoleBee, Purpose: "scan",
+		OnUnknownPrice: func(model string) { slog.Warn("no price for model; cost recorded as 0", "model", model) },
+	}, run.BudgetUSD, run.CostUSD)
+	bctx := aiskill.WithBudget(ctx, budget)
+
+	if m.Source.Type == "image" {
+		err := e.buildRun(bctx, run, m, h)
+		if errors.Is(err, errSnooze) {
+			return river.JobSnooze(15 * time.Second)
+		}
+		if err != nil {
+			return err
+		}
+		return e.toVerify(ctx, runID)
+	}
+
+	// The queen looks at the reports at checkpoints and may re-broadcast.
+	steerCtx, stopSteering := context.WithCancel(ctx)
+	steered := make(chan struct{})
+	go func() {
+		defer close(steered)
+		h.steer(steerCtx, run)
+	}()
 
 	var wg sync.WaitGroup
 	for i := 0; i < m.Bees; i++ {
@@ -492,10 +612,12 @@ func (e *Engine) scanRun(ctx context.Context, runID int64) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			e.bee(ctx, runID, bee, skills)
+			e.bee(bctx, h, bee, skills)
 		}()
 	}
 	wg.Wait()
+	stopSteering()
+	<-steered
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -507,6 +629,15 @@ func (e *Engine) scanRun(ctx context.Context, runID int64) error {
 	if left := counts[store.CellPending] + counts[store.CellScanning]; left > 0 {
 		// Another engine is still working (or a bee died): check back later.
 		return river.JobSnooze(15 * time.Second)
+	}
+	return e.toVerify(ctx, runID)
+}
+
+// toVerify ends the scan stage and hands the run to the queen.
+func (e *Engine) toVerify(ctx context.Context, runID int64) error {
+	counts, err := e.Store.CellCounts(ctx, runID)
+	if err != nil {
+		return err
 	}
 	return pgx.BeginFunc(ctx, e.Store.Pool, func(tx pgx.Tx) error {
 		if err := store.SetRunState(ctx, tx, runID, store.RunVerifying); err != nil {
@@ -524,9 +655,9 @@ func (e *Engine) scanRun(ctx context.Context, runID int64) error {
 }
 
 // bee claims cells until none are left.
-func (e *Engine) bee(ctx context.Context, runID int64, bee string, skills []*skill.Skill) {
+func (e *Engine) bee(ctx context.Context, h *hive, bee string, skills []*skill.Skill) {
 	for ctx.Err() == nil {
-		cell, err := e.Store.ClaimCell(ctx, runID, bee)
+		cell, err := e.Store.ClaimCell(ctx, h.runID, bee)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("claim cell", "bee", bee, "err", err)
@@ -536,24 +667,40 @@ func (e *Engine) bee(ctx context.Context, runID int64, bee string, skills []*ski
 		if cell == nil {
 			return
 		}
-		if err := e.work(ctx, bee, cell, skills); err != nil {
+		if err := e.work(ctx, h, bee, cell, skills); err != nil {
 			slog.Error("cell failed", "bee", bee, "cell", cell.Key, "err", err)
 		}
 	}
 }
 
-// work runs every skill on one cell and stores the results.
-func (e *Engine) work(ctx context.Context, bee string, cell *store.Cell, skills []*skill.Skill) error {
+// work runs every skill on one cell under the run's current broadcast,
+// sorts the reports (ignore filters, escalations) and stores them.
+func (e *Engine) work(ctx context.Context, h *hive, bee string, cell *store.Cell, skills []*skill.Skill) error {
+	b, err := h.broadcast(ctx)
+	if err != nil {
+		return e.completeCell(ctx, cell, bee, store.CellError, "reading the queen's broadcast: "+err.Error(), 0, sorted{}, nil)
+	}
+	version := 0
+	if b != nil {
+		version = b.Version
+	}
 	content, err := e.readCell(ctx, cell.Ref)
 	if err != nil {
-		return e.completeCell(ctx, cell, bee, store.CellError, err.Error(), nil, nil)
+		return e.completeCell(ctx, cell, bee, store.CellError, err.Error(), version, sorted{}, nil)
 	}
+	ctx = aiskill.WithBroadcast(ctx, b)
+	ctx, unsure := aiskill.WithCollector(ctx)
 
 	var findings []skill.Finding
 	var runs []store.SkillRun
 	var failures []string
 	in := skill.Cell{CellID: strconv.FormatInt(cell.ID, 10), Type: cell.Type, Ref: cell.Ref, Context: cell.Context}
+	ran := 0
 	for _, s := range skills {
+		if !s.MatchesPath(in) {
+			continue // e.g. the dependency scanner on a source file
+		}
+		ran++
 		start := time.Now()
 		out, err := e.Exec.Run(ctx, s, in, content)
 		if ctx.Err() != nil {
@@ -573,27 +720,56 @@ func (e *Engine) work(ctx context.Context, bee string, cell *store.Cell, skills 
 		runs = append(runs, r)
 		findings = append(findings, out...)
 	}
+	res := h.sort(ctx, b, in, content, findings, unsure.Items())
+	if ctx.Err() != nil {
+		rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return e.Store.ReleaseCell(rctx, cell.ID, bee)
+	}
 
 	state := store.CellClean
 	switch {
-	case len(failures) == len(skills):
+	case ran > 0 && len(failures) == ran:
 		state = store.CellError
-	case len(findings) > 0:
+	case res.kept() > 0:
 		state = store.CellSuspected
 	}
-	return e.completeCell(ctx, cell, bee, state, strings.Join(failures, "; "), findings, runs)
+	return e.completeCell(ctx, cell, bee, state, strings.Join(failures, "; "), version, res, runs)
 }
 
-func (e *Engine) completeCell(ctx context.Context, cell *store.Cell, bee, state, errText string, findings []skill.Finding, runs []store.SkillRun) error {
-	if err := e.Store.CompleteCell(ctx, cell, bee, state, errText, findings, runs); err != nil {
+// kept counts the reports that go on the board (not dropped by the broadcast).
+func (s sorted) kept() int {
+	n := 0
+	for _, r := range s.reports {
+		if r.Dropped == "" {
+			n++
+		}
+	}
+	return n
+}
+
+func (e *Engine) completeCell(ctx context.Context, cell *store.Cell, bee, state, errText string, version int, res sorted, runs []store.SkillRun) error {
+	if err := e.Store.CompleteCell(ctx, cell, bee, state, errText, version, res.reports, res.dismissed, runs); err != nil {
 		return err
 	}
 	who := bee[strings.LastIndex(bee, "/")+1:]
+	kept, dropped := res.kept(), len(res.reports)-res.kept()
 	switch {
 	case state == store.CellError:
 		e.Store.Log(ctx, cell.RunID, "warn", fmt.Sprintf("%s could not check %s: %s", who, shortKey(cell.Key), truncate(errText, 200)))
-	case len(findings) > 0:
-		e.Store.Log(ctx, cell.RunID, "info", fmt.Sprintf("%s found %d possible issue%s on %s", who, len(findings), plural(len(findings)), shortKey(cell.Key)))
+	case kept > 0 || dropped > 0 || res.escalated > 0:
+		msg := fmt.Sprintf("%s found %d possible issue%s on %s", who, kept, plural(kept), shortKey(cell.Key))
+		var extra []string
+		if dropped > 0 {
+			extra = append(extra, fmt.Sprintf("%d ignored by broadcast v%d", dropped, version))
+		}
+		if res.escalated > 0 {
+			extra = append(extra, fmt.Sprintf("%d handed up to a stronger brain", res.escalated))
+		}
+		if len(extra) > 0 {
+			msg += " (" + strings.Join(extra, ", ") + ")"
+		}
+		e.Store.Log(ctx, cell.RunID, "info", msg)
 	}
 	return nil
 }

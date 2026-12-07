@@ -175,6 +175,10 @@ var idRe = regexp.MustCompile(`"id": (\d+)`)
 
 func (p *claimingProvider) Model(llm.Role) string { return "gpt-5" }
 func (p *claimingProvider) Complete(_ context.Context, r llm.Request) (*llm.Response, error) {
+	if r.System == firstSystem {
+		// The first broadcast: free, so the budget below is the verifier's.
+		return &llm.Response{Text: `{"goal":"test","rules":[],"priorities":[],"escalate_below":0}`, Model: "gpt-5"}, nil
+	}
 	p.mu.Lock()
 	p.calls++
 	p.mu.Unlock()
@@ -230,7 +234,7 @@ func TestRunQueenAndBudget(t *testing.T) {
 		t.Fatalf("queen confirmed %d (want 1), budget fallback confirmed %d (want 3)", byQueen, byRules)
 	}
 	sum, _ := e.Store.RunSummary(ctx, runID)
-	if sum.LLMCalls != 1 || sum.InputTokens != 1_000_000 {
+	if sum.LLMCalls != 2 || sum.InputTokens != 1_000_000 { // the first broadcast + one verify
 		t.Fatalf("llm calls not recorded: %+v", sum)
 	}
 }

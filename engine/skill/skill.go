@@ -17,7 +17,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	pathpkg "path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -36,12 +38,12 @@ type Cell struct {
 
 // Finding is the skill contract output.
 type Finding struct {
-	Skill        string   `json:"skill"`
-	Severity     string   `json:"severity"`
-	Title        string   `json:"title"`
-	Evidence     []string `json:"evidence"`
-	SuggestedFix string   `json:"suggested_fix"`
-	Confidence   float64  `json:"confidence"`
+	Skill        string   `json:"skill" yaml:"skill"`
+	Severity     string   `json:"severity" yaml:"severity"`
+	Title        string   `json:"title" yaml:"title"`
+	Evidence     []string `json:"evidence" yaml:"evidence"`
+	SuggestedFix string   `json:"suggested_fix" yaml:"suggested_fix"`
+	Confidence   float64  `json:"confidence" yaml:"confidence"`
 }
 
 // Severities in increasing order.
@@ -51,18 +53,43 @@ var Severities = []string{"info", "low", "medium", "high", "critical"}
 const (
 	RunnerBuiltin   = "builtin"
 	RunnerContainer = "container"
+	RunnerModel     = "model" // a role card run by the bee model (see RoleCard)
 )
+
+// RoleCard is a model bee's fixed job description: one job, what to report,
+// what not to, and a few examples. The bee model gets it together with the
+// queen's broadcast and one cell.
+type RoleCard struct {
+	Job      string    `yaml:"job" json:"job"`
+	Report   []string  `yaml:"report" json:"report"`
+	Ignore   []string  `yaml:"ignore" json:"ignore,omitempty"`
+	Examples []Example `yaml:"examples" json:"examples,omitempty"`
+}
+
+// Example is one worked example on a role card.
+type Example struct {
+	Input    string    `yaml:"input" json:"input"`
+	Findings []Finding `yaml:"findings" json:"findings"` // empty: nothing to report
+}
+
+// ModelRunner runs model skills (role cards). Set by the engine; nil
+// disables them.
+type ModelRunner func(ctx context.Context, s *Skill, cell Cell, content []byte) ([]Finding, error)
 
 // BuiltinFunc is an in-process skill.
 type BuiltinFunc func(ctx context.Context, cell Cell, content []byte) ([]Finding, error)
 
 // Skill describes one check.
 type Skill struct {
-	Name        string        `yaml:"name"`
-	Description string        `yaml:"description"`
-	Runner      string        `yaml:"runner"`
-	CellTypes   []string      `yaml:"cell_types"` // empty = any
-	Timeout     time.Duration `yaml:"timeout"`
+	Name        string   `yaml:"name"`
+	Description string   `yaml:"description"`
+	Runner      string   `yaml:"runner"`
+	CellTypes   []string `yaml:"cell_types"` // empty = any
+	// Paths limits a skill to cells whose context "path" matches one of these
+	// globs ("*.js" matches the file name; "src/*.js" the whole path). Cells
+	// without a path, and skills without paths, always match.
+	Paths   []string      `yaml:"paths"`
+	Timeout time.Duration `yaml:"timeout"`
 
 	// Container skills only.
 	Image    string   `yaml:"image"`
@@ -74,7 +101,22 @@ type Skill struct {
 	Command  []string `yaml:"command"` // arguments after the image (several skills can share one image)
 	buildDir string
 
+	// Model skills only.
+	RoleCard *RoleCard `yaml:"role_card"`
+	MaxBytes int       `yaml:"max_bytes"` // cell content sent to the model (default 20000)
+	// UsesModel marks a builtin skill that asks a model (e.g. access-control).
+	UsesModel bool `yaml:"-"`
+
 	fn BuiltinFunc
+}
+
+// Brain is the kind of brain a skill uses: "rule" (a tool, no AI) or
+// "bee" (the cheap model). Escalations go one step up: rule -> bee -> queen.
+func (s *Skill) Brain() string {
+	if s.Runner == RunnerModel || s.UsesModel {
+		return "bee"
+	}
+	return "rule"
 }
 
 // Supports reports whether the skill accepts a cell type.
@@ -84,6 +126,25 @@ func (s *Skill) Supports(cellType string) bool {
 	}
 	for _, t := range s.CellTypes {
 		if t == cellType {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchesPath reports whether the skill should run on a cell (see Paths).
+func (s *Skill) MatchesPath(cell Cell) bool {
+	p, _ := cell.Context["path"].(string)
+	if len(s.Paths) == 0 || p == "" {
+		return true
+	}
+	base := pathpkg.Base(p)
+	for _, g := range s.Paths {
+		target := base
+		if strings.Contains(g, "/") {
+			target = p
+		}
+		if ok, _ := pathpkg.Match(g, target); ok {
 			return true
 		}
 	}
@@ -107,6 +168,17 @@ func NewRegistry() *Registry {
 // RegisterBuiltin adds an in-process skill (used by tests and future rule packs).
 func (r *Registry) RegisterBuiltin(name string, cellTypes []string, fn BuiltinFunc) {
 	r.skills[name] = &Skill{Name: name, Runner: RunnerBuiltin, CellTypes: cellTypes, Timeout: 10 * time.Second, fn: fn}
+}
+
+// RegisterBuiltinSkill adds an in-process skill described by s (name, cell
+// types, paths, timeout; default timeout 3 minutes, for model calls).
+func (r *Registry) RegisterBuiltinSkill(s *Skill, fn BuiltinFunc) {
+	c := *s
+	c.Runner, c.fn = RunnerBuiltin, fn
+	if c.Timeout <= 0 {
+		c.Timeout = 3 * time.Minute
+	}
+	r.skills[c.Name] = &c
 }
 
 // Get returns a skill by name.
@@ -136,7 +208,11 @@ func (r *Registry) Names() []string {
 
 // LoadManifests reads <dir>/*/skill.yaml for container skills.
 // A missing dir is not an error.
-func (r *Registry) LoadManifests(dir string) error {
+func (r *Registry) LoadManifests(dir string) error { return r.LoadManifestsOf(dir) }
+
+// LoadManifestsOf loads only the skills whose runner is one of runners (all
+// of them when none is given): model skills load without Docker.
+func (r *Registry) LoadManifestsOf(dir string, runners ...string) error {
 	paths, err := filepath.Glob(filepath.Join(dir, "*", "skill.yaml"))
 	if err != nil {
 		return err
@@ -146,6 +222,9 @@ func (r *Registry) LoadManifests(dir string) error {
 		s, err := loadManifest(p)
 		if err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		if len(runners) > 0 && !slices.Contains(runners, s.Runner) {
 			continue
 		}
 		if _, dup := r.skills[s.Name]; dup {
@@ -171,8 +250,22 @@ func loadManifest(path string) (*Skill, error) {
 	switch {
 	case !validName(s.Name):
 		return nil, fmt.Errorf("%s: name must match [a-z0-9-]+", path)
+	case s.Runner == RunnerModel:
+		if s.RoleCard == nil || strings.TrimSpace(s.RoleCard.Job) == "" || len(s.RoleCard.Report) == 0 {
+			return nil, fmt.Errorf("%s: a model skill needs role_card.job and role_card.report", path)
+		}
+		if s.Image != "" || s.Build != "" || len(s.Command) > 0 {
+			return nil, fmt.Errorf("%s: a model skill has no image, build or command", path)
+		}
+		if s.Timeout <= 0 {
+			s.Timeout = 2 * time.Minute
+		}
+		if s.MaxBytes <= 0 {
+			s.MaxBytes = 20000
+		}
+		return &s, nil
 	case s.Runner != RunnerContainer:
-		return nil, fmt.Errorf("%s: runner must be %q (builtin skills are registered in code)", path, RunnerContainer)
+		return nil, fmt.Errorf("%s: runner must be %q or %q (builtin skills are registered in code)", path, RunnerContainer, RunnerModel)
 	case s.Image == "":
 		return nil, fmt.Errorf("%s: image is required", path)
 	}
@@ -193,6 +286,11 @@ func loadManifest(path string) (*Skill, error) {
 	}
 	if s.PIDs < 16 || s.PIDs > 4096 {
 		return nil, fmt.Errorf("%s: pids must be between 16 and 4096", path)
+	}
+	for _, g := range s.Paths {
+		if _, err := pathpkg.Match(g, ""); err != nil {
+			return nil, fmt.Errorf("%s: bad paths glob %q", path, g)
+		}
 	}
 	if s.Build != "" {
 		s.buildDir = filepath.Join(filepath.Dir(path), s.Build)

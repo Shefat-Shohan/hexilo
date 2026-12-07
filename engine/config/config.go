@@ -37,6 +37,8 @@ type Config struct {
 
 	AllowedHosts      []string // website runs may only crawl these hosts
 	CrawlAllowPrivate bool     // allow private/loopback crawl targets (local testing only)
+
+	RepoRoots []string // repo runs may only read git repositories inside these folders
 }
 
 // AllowedHost turns an allowlist entry into a host pattern. A pasted URL
@@ -99,6 +101,11 @@ func Load() (Config, error) {
 	for _, h := range strings.Split(get("SWARM_ALLOWED_HOSTS", ""), ",") {
 		if h = AllowedHost(h); h != "" {
 			c.AllowedHosts = append(c.AllowedHosts, h)
+		}
+	}
+	for _, r := range strings.Split(get("SWARM_REPO_ROOTS", "./samples"), ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			c.RepoRoots = append(c.RepoRoots, r)
 		}
 	}
 	if c.DatabaseURL == "" {

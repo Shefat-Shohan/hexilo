@@ -1,0 +1,12 @@
+name: osv-scanner
+description: Dependencies with known vulnerabilities, looked up in the OSV database (osv.dev) from the lockfile
+runner: container
+image: swarm-skill-codescan:dev
+build: ../codescan
+command: ["osv"]
+cell_types: [file]
+paths: ["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "go.mod", "requirements.txt", "poetry.lock", "Pipfile.lock", "Gemfile.lock", "composer.lock", "Cargo.lock"]
+timeout: 90s
+network: true         # asks api.osv.dev about the listed package versions (names and versions only)
+memory: 512m
+cpus: "0.5"

@@ -1,0 +1,11 @@
+name: gitleaks
+description: Passwords, keys and tokens written into the code, found by gitleaks (values are redacted)
+runner: container
+image: swarm-skill-codescan:dev
+build: ../codescan
+command: ["gitleaks"]
+cell_types: [file]
+timeout: 60s
+network: false
+memory: 256m
+cpus: "0.5"

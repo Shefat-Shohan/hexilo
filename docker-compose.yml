@@ -37,15 +37,19 @@ services:
       SWARM_MODEL_PRICES: ${SWARM_MODEL_PRICES:-}
       SWARM_ALLOWED_HOSTS: ${SWARM_ALLOWED_HOSTS:-}
       SWARM_CRAWL_ALLOW_PRIVATE: ${SWARM_CRAWL_ALLOW_PRIVATE:-false}
+      # Repo runs may only read git repositories in these folders (mounted below).
+      SWARM_REPO_ROOTS: /repos
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
-    # Container skills run as sibling containers on the host's Docker daemon.
-    # The socket is root-equivalent on the host: acceptable for our own skills
-    # on a dev machine; customer code moves to a real sandbox in Phase 6.
+    # Container skills and the test sandbox run as sibling containers on the
+    # host's Docker daemon. The socket is root-equivalent on the host: fine on
+    # a dev machine. Customer code (repo tests) only ever runs in those
+    # sandbox containers (no network, non-root, limits), never in the engine.
     group_add:
       - "${DOCKER_SOCKET_GID:-0}"
     volumes:
       - ./data:/data
+      - ${SWARM_REPOS_DIR:-./samples}:/repos # repositories to check; fix branches are pushed into them
       - /var/run/docker.sock:/var/run/docker.sock
     ports:
       - "127.0.0.1:${ENGINE_PORT:-8090}:8080"

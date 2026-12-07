@@ -97,7 +97,10 @@ export default function RunsPage({ navigate }: { navigate: (hash: string) => voi
 function StartRun({ missions, onStarted }: { missions: Mission[]; onStarted: (id: number) => void }) {
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
+  const [repo, setRepo] = useState("");
   const [budget, setBudget] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [instructions, setInstructions] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -107,11 +110,14 @@ function StartRun({ missions, onStarted }: { missions: Mission[]; onStarted: (id
   }, [missions, name]);
   useEffect(() => {
     setUrl(mission?.url ?? "");
+    setRepo(mission?.repo ?? "");
     setBudget(mission ? String(mission.budget_usd) : "");
     setErr(null);
   }, [mission?.name]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const website = mission?.source === "website";
+  const isRepo = mission?.source === "repo";
+  const isImage = mission?.source === "image";
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!mission) return;
@@ -120,7 +126,19 @@ function StartRun({ missions, onStarted }: { missions: Mission[]; onStarted: (id
     try {
       const b = budget.trim() === "" ? undefined : Number(budget);
       if (b !== undefined && (Number.isNaN(b) || b < 0)) throw new Error("Budget must be a number, 0 or more");
-      const { id } = await api.startRun({ mission: mission.name, url: website ? url.trim() || undefined : undefined, budget_usd: b });
+      let image_base64: string | undefined;
+      if (isImage && file) {
+        if (file.size > 12 * 1024 * 1024) throw new Error("The design must be 12 MB or less");
+        image_base64 = await readDataURL(file);
+      }
+      const { id } = await api.startRun({
+        mission: mission.name,
+        url: website ? url.trim() || undefined : undefined,
+        repo: isRepo ? repo.trim() || undefined : undefined,
+        budget_usd: b,
+        image_base64,
+        instructions: isImage ? instructions.trim() || undefined : undefined,
+      });
       onStarted(id);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -158,6 +176,27 @@ function StartRun({ missions, onStarted }: { missions: Mission[]; onStarted: (id
               className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-sm text-zinc-100 placeholder:text-zinc-600"
             />
           </label>
+        ) : isRepo ? (
+          <label className="flex flex-col gap-1 text-xs text-zinc-400">
+            Repository (a git folder inside SWARM_REPO_ROOTS)
+            <input
+              required
+              value={repo}
+              onChange={(e) => setRepo(e.target.value)}
+              placeholder="vulnerable-api"
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-2 font-mono text-sm text-zinc-100 placeholder:text-zinc-600"
+            />
+          </label>
+        ) : isImage ? (
+          <label className="flex flex-col gap-1 text-xs text-zinc-400">
+            Design image (PNG or JPEG, 320–2400 px wide){mission?.image && !file ? ` · default: ${mission.image}` : ""}
+            <input
+              type="file"
+              accept="image/png,image/jpeg"
+              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+              className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-sm text-zinc-300 file:mr-3 file:rounded file:border-0 file:bg-zinc-800 file:px-2 file:py-1 file:text-zinc-200"
+            />
+          </label>
         ) : (
           <div className="text-xs text-zinc-500 md:pb-2.5">
             {mission ? `${mission.cells} ${mission.cell} cells · skills: ${mission.skills.join(", ")}` : "No missions loaded"}
@@ -181,7 +220,47 @@ function StartRun({ missions, onStarted }: { missions: Mission[]; onStarted: (id
         </button>
       </form>
       {mission?.description && <p className="mt-2 text-xs text-zinc-500">{mission.description}</p>}
+      {isImage && (
+        <label className="mt-3 flex flex-col gap-1 text-xs text-zinc-400">
+          What the page is for (optional)
+          <textarea
+            value={instructions}
+            onChange={(e) => setInstructions(e.target.value)}
+            maxLength={1000}
+            rows={2}
+            placeholder="A landing page for a coffee shop in Dhaka; keep it simple."
+            className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-sm text-zinc-100 placeholder:text-zinc-600"
+          />
+          <span className="text-zinc-500">
+            The queen reads the design into sections; builder bees write each one, and every section is rendered and compared with the design
+            (target {Math.round((mission?.match_target ?? 0.9) * 100)}%, up to {mission?.max_rounds ?? 3} rounds). The finished page gets a health
+            check and can be downloaded as a zip.
+          </span>
+        </label>
+      )}
+      {isRepo && (
+        <p className="mt-1 text-xs text-zinc-500">
+          Skills: {mission.skills.join(", ")}.{" "}
+          {mission.test ? (
+            <>
+              Code fixes are proven with <code className="text-zinc-300">{mission.test}</code> in a sandbox (no network) and land on new branches; your
+              checked-out branch is never touched.
+            </>
+          ) : (
+            "The mission has no test command, so code fixes are offered as suggestions."
+          )}
+        </p>
+      )}
       {err && <p className="mt-2 text-sm text-red-300">{err}</p>}
     </Panel>
   );
+}
+
+function readDataURL(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(new Error("Could not read the image"));
+    r.readAsDataURL(file);
+  });
 }

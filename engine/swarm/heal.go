@@ -24,6 +24,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"hexilo/connectors/website"
+	"hexilo/engine/aiskill"
 	"hexilo/engine/heal"
 	"hexilo/engine/llm"
 	"hexilo/engine/mission"
@@ -187,18 +188,28 @@ func (e *Engine) healCell(ctx context.Context, m *mission.Mission, cellID int64,
 					}
 					continue
 				}
-				hc, err := e.healView(ctx, cell)
-				if err != nil {
-					return err
+				var prop heal.Proposal
+				var change *Change
+				if heal.InRepo(action) {
+					e.Store.Log(ctx, cell.RunID, "info", fmt.Sprintf("Fixer on %s: preparing %q and proving it in the test sandbox", shortKey(cell.Key), action))
+					prop, change, err = e.prepareRepoFix(ctx, m, cell, f, action, budget)
+				} else {
+					var hc heal.Cell
+					if hc, err = e.healView(ctx, cell); err == nil {
+						prop, err = e.Writer.Prepare(ctx, action, hc, healFinding(f), budget)
+					}
 				}
-				prop, err := e.Writer.Prepare(ctx, action, hc, healFinding(f), budget)
 				if err != nil {
 					return err
 				}
 				decision := heal.Decide(pol, prop)
-				id, err := e.Store.InsertFix(ctx, store.NewFix{RunID: cell.RunID, CellID: cell.ID, FindingID: f.ID,
+				nf := store.NewFix{RunID: cell.RunID, CellID: cell.ID, FindingID: f.ID,
 					Kind: prop.Kind, Action: prop.Action, Apply: prop.Apply, Policy: decision,
-					Summary: prop.Summary, Before: prop.Before, After: prop.After, PreparedBy: prop.By})
+					Summary: prop.Summary, Before: prop.Before, After: prop.After, PreparedBy: prop.By}
+				if change != nil {
+					nf.Change = change
+				}
+				id, err := e.Store.InsertFix(ctx, nf)
 				if err != nil {
 					return err
 				}
@@ -353,8 +364,16 @@ func (e *Engine) applyOne(ctx context.Context, m *mission.Mission, f *store.Fix)
 	}
 	if f.State == store.FixApproved {
 		switch {
+		case f.Kind == heal.KindBandage && f.Action == heal.ActRotateSecret:
+			// A person replaced the secret where it is issued; nothing to check here.
+			if _, err := e.Store.MarkApplied(ctx, f.ID, cell.Ref, cell.Ref); err != nil {
+				return err
+			}
+			e.Store.Log(ctx, f.RunID, "info", fmt.Sprintf("Bandage on %s: secret rotated (confirmed by you)", shortKey(cell.Key)))
+			return nil
+
 		case f.Kind == heal.KindBandage:
-			// The only bandage so far hides the section.
+			// Hides the section.
 			if err := e.Store.SetCellContent(ctx, cell.ID, "", map[string]any{"hidden": true}); err != nil {
 				return err
 			}
@@ -392,7 +411,17 @@ func (e *Engine) applyOne(ctx context.Context, m *mission.Mission, f *store.Fix)
 			}
 			cell.Ref = ref
 			e.Store.Log(ctx, f.RunID, "info", fmt.Sprintf("Applied %q on %s; re-checking", f.Action, shortKey(cell.Key)))
+		case f.Apply == heal.ApplyBranch:
+			if err := e.applyBranch(ctx, m, f, cell); err != nil {
+				return err
+			}
 		default:
+			if cell.Type == "file" {
+				// The person changed their repository: read the file from it again.
+				if err := e.refreshFile(ctx, m, cell, f.ID); err != nil {
+					return err
+				}
+			}
 			e.Store.Log(ctx, f.RunID, "info", fmt.Sprintf("Re-checking %s after %q was applied by a person", shortKey(cell.Key), f.Action))
 		}
 	}
@@ -471,6 +500,14 @@ func (e *Engine) recheck(ctx context.Context, m *mission.Mission, f *store.Fix, 
 	content, err := e.readCell(ctx, cell.Ref)
 	if err != nil {
 		return err
+	}
+	if run, err := e.Store.GetRun(ctx, f.RunID); err == nil {
+		// AI skills (access-control) spend the run's budget on a re-check too.
+		ctx = aiskill.WithBudget(ctx, newPacedBudget(&store.RunBudget{Store: e.Store, RunID: f.RunID, Role: llm.RoleBee, Purpose: "recheck"},
+			run.BudgetUSD, run.CostUSD))
+	}
+	if cell.Type == "file" {
+		target = cell.Key + " as changed by the fix"
 	}
 	start := time.Now()
 	out, err := e.Exec.Run(ctx, s, skill.Cell{CellID: strconv.FormatInt(cell.ID, 10), Type: cell.Type, Ref: cell.Ref, Context: cell.Context}, content)

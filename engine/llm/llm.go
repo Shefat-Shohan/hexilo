@@ -31,6 +31,15 @@ type Request struct {
 	Prompt    string         // per-call content
 	Schema    map[string]any // JSON schema for structured output; nil for free text
 	MaxTokens int64
+	// Images go with the prompt, in order (vision models only).
+	Images []Image
+}
+
+// Image is a picture sent with a prompt.
+type Image struct {
+	MIME  string // image/png or image/jpeg
+	Data  []byte
+	Label string // said in the prompt just before the image, e.g. "The design:"
 }
 
 // Usage counts tokens for cost tracking.

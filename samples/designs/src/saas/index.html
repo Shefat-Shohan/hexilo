@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Flowdesk</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Liberation Sans", sans-serif; color: #e7ecf7; background: #0e1630; }
+  .wrap { width: 1140px; margin: 0 auto; }
+  nav { display: flex; align-items: center; height: 72px; gap: 40px; font-size: 15px; color: #a9b4d0; }
+  .logo { font-size: 22px; font-weight: bold; color: #fff; margin-right: auto; }
+  .logo b { color: #5b8cff; }
+  nav .cta { color: #0e1630; background: #fff; padding: 9px 18px; border-radius: 8px; font-weight: bold; }
+  .hero { text-align: center; padding: 88px 0 72px; }
+  .pill { display: inline-block; background: #1c2a55; color: #8fb0ff; border-radius: 999px; padding: 6px 14px; font-size: 14px; }
+  .hero h1 { font-size: 60px; line-height: 1.08; margin: 24px auto 20px; width: 860px; }
+  .hero p { font-size: 20px; color: #a9b4d0; width: 640px; margin: 0 auto 36px; line-height: 1.55; }
+  .btn { display: inline-block; background: #5b8cff; color: #fff; font-weight: bold; padding: 16px 30px; border-radius: 10px; font-size: 17px; }
+  .shot { margin: 56px auto 0; width: 980px; height: 300px; border-radius: 16px 16px 0 0; background: linear-gradient(180deg, #1c2a55, #16224a); border: 1px solid #2c3b6b; border-bottom: 0; }
+  .logos { background: #fff; color: #7b86a3; padding: 34px 0; }
+  .logos .wrap { display: flex; justify-content: space-between; font-size: 22px; font-weight: bold; letter-spacing: 1px; }
+  .pricing { background: #f4f6fb; color: #0e1630; padding: 80px 0; }
+  .pricing h2 { text-align: center; font-size: 40px; margin-bottom: 44px; }
+  .tiers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
+  .tier { background: #fff; border-radius: 16px; padding: 32px; border: 1px solid #dfe4f0; }
+  .tier.pop { background: #0e1630; color: #fff; border-color: #0e1630; }
+  .tier h3 { font-size: 20px; }
+  .price { font-size: 46px; font-weight: bold; margin: 14px 0 18px; }
+  .price small { font-size: 16px; font-weight: normal; color: #7b86a3; }
+  .tier li { list-style: none; padding: 8px 0; font-size: 16px; border-top: 1px solid #e8ecf5; }
+  .tier.pop li { border-color: #24325e; }
+  footer { padding: 32px 0; font-size: 14px; color: #7b86a3; }
+  footer .wrap { display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+  <div class="wrap"><nav><div class="logo">Flow<b>desk</b></div><span>Product</span><span>Pricing</span><span>Docs</span><span>Sign in</span><span class="cta">Start free</span></nav></div>
+  <section class="hero">
+    <div class="wrap">
+      <span class="pill">New: shared inboxes for teams</span>
+      <h1>Answer every customer from one calm inbox</h1>
+      <p>Flowdesk brings email, chat and social messages together, so your team replies faster and nothing slips through.</p>
+      <span class="btn">Start your free trial</span>
+      <div class="shot"></div>
+    </div>
+  </section>
+  <section class="logos"><div class="wrap"><span>NORTHWIND</span><span>Lumen</span><span>acme.io</span><span>PAPERCO</span><span>Bluefin</span></div></section>
+  <section class="pricing">
+    <div class="wrap">
+      <h2>Simple pricing</h2>
+      <div class="tiers">
+        <div class="tier"><h3>Starter</h3><div class="price">$0 <small>/ month</small></div><ul><li>1 inbox</li><li>2 team members</li><li>Email support</li></ul></div>
+        <div class="tier pop"><h3>Team</h3><div class="price">$29 <small>/ month</small></div><ul><li>5 inboxes</li><li>10 team members</li><li>Chat and email support</li></ul></div>
+        <div class="tier"><h3>Business</h3><div class="price">$99 <small>/ month</small></div><ul><li>Unlimited inboxes</li><li>Unlimited members</li><li>Phone support</li></ul></div>
+      </div>
+    </div>
+  </section>
+  <footer><div class="wrap"><span>© 2026 Flowdesk</span><span>Privacy · Terms · Status</span></div></footer>
+</body>
+</html>

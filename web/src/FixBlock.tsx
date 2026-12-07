@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, type Fix, type FixState } from "./api";
+import { api, type CodeChange, type Fix, type FixState, type TestRun } from "./api";
 
 // One bandage or fix, with what a person can do about it.
 
@@ -40,7 +40,26 @@ export default function FixBlock({ fix, onChanged }: { fix: Fix; onChanged: () =
     }
   };
   const manual = fix.apply === "manual";
-  const by = fix.prepared_by === "rules" ? "rules" : fix.prepared_by.replace(/^bee:/, "model ");
+  const branch = fix.apply === "branch";
+  const by = fix.prepared_by === "rules" ? "rules" : fix.prepared_by.replace(/^(bee|queen):/, "model ");
+  const approveLabel = branch
+    ? "Approve · create branch"
+    : fix.action === "rotate secret"
+      ? "I rotated it"
+      : manual
+        ? "I applied it · re-check"
+        : editing
+          ? "Approve with this text"
+          : fix.kind === "bandage"
+            ? "Approve bandage"
+            : "Approve fix";
+  const workingText = branch
+    ? "Creating the branch and running the tests on it; then a bee re-checks the file…"
+    : fix.change
+      ? "Reading the file from your repository; a bee re-checks it…"
+      : manual
+        ? "A bee is loading the page again…"
+        : "Applying, then a bee re-checks the cell…";
   // A bandage is done once applied; a fix waits for its re-check.
   const working = fix.state === "approved" || (fix.state === "applied" && fix.kind === "fix");
 
@@ -64,7 +83,11 @@ export default function FixBlock({ fix, onChanged }: { fix: Fix; onChanged: () =
       </div>
       <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">{fix.summary}</p>
 
-      {fix.kind === "fix" && !editing && fix.after !== "" && (manual ? <Snippet text={fix.after} /> : <Diff before={fix.before} after={fix.after} />)}
+      {fix.change ? (
+        <CodeChangeView change={fix.change} />
+      ) : (
+        fix.kind === "fix" && !editing && fix.after !== "" && (manual ? <Snippet text={fix.after} /> : <Diff before={fix.before} after={fix.after} />)
+      )}
 
       {editing && (
         <div className="mt-2">
@@ -80,7 +103,7 @@ export default function FixBlock({ fix, onChanged }: { fix: Fix; onChanged: () =
 
       {fix.error && fix.state !== "healed" && <p className="mt-2 rounded bg-red-950/40 px-2 py-1 text-xs text-red-200">{fix.error}</p>}
       {fix.proof && <ProofLine fix={fix} />}
-      {working && <p className="mt-2 animate-pulse text-xs text-sky-300">{fix.apply === "manual" ? "A bee is loading the page again…" : "Applying, then a bee re-checks the cell…"}</p>}
+      {working && <p className="mt-2 animate-pulse text-xs text-sky-300">{workingText}</p>}
 
       {(fix.state === "proposed" || fix.state === "failed") && (
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -91,9 +114,9 @@ export default function FixBlock({ fix, onChanged }: { fix: Fix; onChanged: () =
                 onClick={() => act(() => api.approveFix(fix.id, editing ? draft : undefined))}
                 className="rounded-md bg-teal-400 px-3 py-1 text-xs font-medium text-zinc-950 hover:bg-teal-300 disabled:opacity-50"
               >
-                {manual ? "I applied it · re-check" : editing ? "Approve with this text" : fix.kind === "bandage" ? "Approve bandage" : "Approve fix"}
+                {approveLabel}
               </button>
-              {!manual && fix.kind === "fix" && !needsText && (
+              {fix.apply === "auto" && fix.kind === "fix" && !needsText && (
                 <button
                   disabled={busy}
                   onClick={() => {
@@ -120,7 +143,7 @@ export default function FixBlock({ fix, onChanged }: { fix: Fix; onChanged: () =
               onClick={() => act(() => api.recheckFix(fix.id))}
               className="rounded-md border border-zinc-700 px-3 py-1 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
             >
-              {manual ? "I changed it again · re-check" : "Re-check again"}
+              {manual ? "I changed it again · re-check" : branch && !fix.change?.branch ? "Try again" : "Re-check again"}
             </button>
           )}
         </div>
@@ -149,6 +172,102 @@ function ProofLine({ fix }: { fix: Fix }) {
       )}
       {p.other && p.other.length > 0 && <div className="mt-1 text-[11px] text-zinc-500">Also reported now: {p.other.join("; ")}</div>}
     </div>
+  );
+}
+
+// A code fix: how the tests prove it, the branch once created, and the diff.
+function CodeChangeView({ change }: { change: CodeChange }) {
+  const [open, setOpen] = useState(!change.branch);
+  const files = Object.keys(change.files ?? {}).length;
+  return (
+    <div className="mt-2 space-y-1.5">
+      <ul className="space-y-1">
+        {change.baseline && <TestLine run={change.baseline} ok={change.baseline.exit === 0} text="The tests pass before the change" />}
+        {change.before && change.test && (
+          <TestLine
+            run={change.before}
+            ok={change.before.exit !== 0}
+            text={
+              change.before.exit !== 0
+                ? `New test ${change.test} fails on the current code: it catches the problem`
+                : `New test ${change.test} passes on the current code, so it proves nothing`
+            }
+          />
+        )}
+        {change.after && (
+          <TestLine
+            run={change.after}
+            ok={change.after.exit === 0}
+            text={change.after.exit === 0 ? "The whole suite passes with the change" : `The suite fails with the change (exit ${change.after.exit})`}
+          />
+        )}
+        {change.applied && (
+          <TestLine
+            run={change.applied}
+            ok={change.applied.exit === 0}
+            text={change.applied.exit === 0 ? "The suite passes on the branch's commit" : `The suite fails on the branch (exit ${change.applied.exit})`}
+          />
+        )}
+      </ul>
+      {change.branch && (
+        <div className="rounded bg-teal-950/40 px-2 py-1.5 text-xs text-teal-100">
+          Branch <code className="font-mono">{change.branch}</code>
+          {change.commit && (
+            <>
+              {" "}
+              · commit <code className="font-mono">{change.commit.slice(0, 12)}</code>
+            </>
+          )}{" "}
+          is in your repository: review it and merge it when you are happy.
+        </div>
+      )}
+      {change.note && <p className="text-xs text-amber-200">{change.note}</p>}
+      <button onClick={() => setOpen((v) => !v)} className="text-[11px] text-zinc-400 hover:text-zinc-200">
+        {open ? "Hide" : "Show"} the change ({files} file{files === 1 ? "" : "s"}, against {change.base.slice(0, 12)})
+      </button>
+      {open && <UnifiedDiff text={change.diff} />}
+    </div>
+  );
+}
+
+function TestLine({ run, ok, text }: { run: TestRun; ok: boolean; text: string }) {
+  return (
+    <li className="text-xs">
+      <details>
+        <summary className={`cursor-pointer ${ok ? "text-teal-200" : "text-red-200"}`}>
+          <span className="mr-1">{ok ? "✓" : "✗"}</span>
+          {text} <span className="text-zinc-500">· {run.command} · exit {run.exit} · {(run.ms / 1000).toFixed(1)}s</span>
+        </summary>
+        <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-zinc-950 p-2 font-mono text-[11px] text-zinc-400">
+          {run.log || "(no output)"}
+        </pre>
+      </details>
+    </li>
+  );
+}
+
+function UnifiedDiff({ text }: { text: string }) {
+  return (
+    <pre className="max-h-96 overflow-auto rounded bg-zinc-950 p-2 font-mono text-[11px] leading-relaxed">
+      {text.split("\n").map((l, i) => {
+        const style = l.startsWith("diff --git")
+          ? "mt-1 font-semibold text-zinc-100"
+          : l.startsWith("+++") || l.startsWith("---") || l.startsWith("index ") || l.startsWith("new file")
+            ? "text-zinc-500"
+            : l.startsWith("@@")
+              ? "text-sky-300"
+              : l.startsWith("+")
+                ? "bg-teal-500/15 text-teal-100"
+                : l.startsWith("-")
+                  ? "bg-red-500/15 text-red-200"
+                  : "text-zinc-400";
+        return (
+          <div key={i} className={style}>
+            {l || " "}
+          </div>
+        );
+      })}
+    </pre>
   );
 }
 

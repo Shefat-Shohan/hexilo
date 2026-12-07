@@ -1,9 +1,15 @@
 # Swarm
 
 One smart queen model coordinates many cheap bees that check and heal a hive
-(a website, a catalog, a repo). See [Swarm Platform Plan.md](Swarm%20Platform%20Plan.md).
+(a website, a catalog, a repo). See [Swarm Platform Plan.md](Swarm%20Platform%20Plan.md) (v0.3; v0.2 is kept as [Swarm Platform Plan v0.2.md](Swarm%20Platform%20Plan%20v0.2.md)).
 
-**Status:** Phase 4 (healing and policy) built. After verifying, fixer bees
+**Status:** Phase 6 (code security) built, local repositories only. A
+`code-security` run checks a git repository for injection, leaked secrets,
+vulnerable dependencies and broken access control, and turns each confirmed
+finding into a fix branch proven by a test (see [Code security](#code-security)).
+Phase 5 was skipped for now.
+
+Phase 4 (healing and policy): after verifying, fixer bees
 prepare a bandage and/or fix for every confirmed finding; the mission's policy
 applies safe ones on its own and the rest wait for approval in the web app.
 A fix is "healed" only when a bee re-checks the cell and the problem is gone.
@@ -69,6 +75,51 @@ curl.exe -s localhost:8090/api/runs/1/report
 
 Known limits until Phase 7: hosts must be allowlisted by hand (there is no ownership check yet), and the browser skills' containers have normal network access, so a page could make them load internal addresses. Only scan sites you trust.
 
+### Code security
+
+Only repositories inside `SWARM_REPO_ROOTS` (default `./samples`; in Docker the
+folder `SWARM_REPOS_DIR`, default `./samples`, is mounted at `/repos`). A sample
+with planted issues is in [samples/vulnerable-api](samples/vulnerable-api).
+
+```powershell
+curl.exe -s -X POST localhost:8090/api/runs -H "content-type: application/json" -d '{\"mission\":\"code-security\",\"repo\":\"vulnerable-api\"}'
+```
+
+- **Map** (`connectors/repo`): clones the repository (git hooks off), lists code, manifest and config files (skipping `node_modules`, `vendor`, build output, binaries and files over 512 KB), stores them, and deletes the clone. Each file is a cell; request handlers, SQL, secrets and lockfiles are checked first.
+- **Skills** (one image, `skills/codescan`, built on first use): `semgrep` with Swarm's own offline rules (SQL and shell commands built from strings, eval), `gitleaks` (values are redacted before they leave the container), `osv-scanner` on lockfiles (the only one with network: it asks osv.dev about package names and versions). `paths:` in a skill.yaml limits a skill to matching files.
+- **AI bee:** `access-control` (`engine/aiskill`) sends each file that handles requests to the bee model and asks only about missing ownership, login or permission checks. It spends the run's budget; past the budget the file is marked "not checked", never "clean".
+- **Fixes:**
+
+  | Finding | Action | How it is proven |
+  |---|---|---|
+  | injection, access control, secret in code | fix code | the queen model writes the change and a new test; the test must fail on the current code and the whole suite must pass with the change (2 attempts, with the failure fed back) |
+  | vulnerable package (npm) | upgrade dependency | `npm install pkg@fixed --package-lock-only --ignore-scripts`; the suite must pass |
+  | leaked secret | rotate secret (bandage) | only you can do it, where the secret is issued; you confirm it |
+
+- **Sandbox** (`engine/swarm/sandbox.go`): the repo's tests run in a throwaway container (`test_image`, default `node:22-bookworm-slim`) as `nobody`, with no network (npm metadata only for upgrades), no capabilities and memory/CPU/PID limits; the repo is copied in read-only and run from a private copy. The engine never runs customer code itself.
+- **Approve · create branch:** the change is checked out again at the scanned commit, the suite runs once more on exactly that change, and it is committed to `swarm/fix-<id>-<title>` and pushed into the source repository. Your checked-out branch and working tree are not touched. Then the finding's skill re-checks the changed file: healed only if the problem is gone.
+- **Not proven:** without a model, a test command, or a passing test, the change is offered as a suggestion: apply it yourself, then "I applied it · re-check" reads the file from your working tree.
+- **Limits:** local repositories only (no GitHub App yet, so "pull requests" are branches); npm is the only package manager the upgrade action knows; each fix branch starts from the scanned commit, so two fixes to one file may need a merge.
+
+### Image to website
+
+Upload a design image of a landing page (PNG or JPEG, 320–2400 px wide) on the
+start form, or use a sample from [samples/designs](samples/designs) (`coffee.png`,
+`saas.png`, `portfolio.png`; their HTML sources are in `samples/designs/src`).
+Needs a model and Docker (the page is rendered with the browser skill image).
+
+```powershell
+curl.exe -s -X POST localhost:8090/api/runs -H "content-type: application/json" -d '{\"mission\":\"image-to-website\",\"image\":\"designs/saas.png\",\"instructions\":\"A landing page for a SaaS product\"}'
+```
+
+The API also takes the image itself: `"image_base64"` (a data URL or plain base64).
+
+- **Map:** the queen's model reads the image: title, description, colours, fonts (the closest of the fonts the renderer has), and the page's horizontal sections with their text. The engine then checks her against the pixels: each section edge moves to the real edge in the image, each section's background, colours, content box and layout (rows, blocks side by side, text lines with font-size ranges) are measured, and her colour tokens snap to colours that are really there. Each section is a cell; real pictures (photos, illustrations) are cut out as assets.
+- **Build:** builder bees (bee model, with vision) write one section each, as HTML and CSS, from the section's crop and the measurements. Their output is cleaned (`engine/design/sanitize.go`): no scripts, frames, event handlers, or files from other sites; CSS is scoped to the section.
+- **Check and fix:** the engine assembles the page, renders it offline in a browser (`skills/browser/shot.mjs`, no network) and scores each section against the design (structure and colour similarity plus height, 0–100%). Sections under the target (`match_target`, 85% in the mission) go round again with notes: exact ones from the pixels ("row 2, block 1 spans x 120–400; in the design x 80–435"; "block 1 has 2 lines; the design has 1") and a diff bee's. A section still more than 5 points off is rebuilt by the queen's model. Each section keeps its best round; after `max_rounds`, sections still under the target become "visual-match" findings.
+- **Health check:** the finished page runs axe (accessibility) in the same browser, plus the mission's page skills (`seo-tags`). Findings go to verify like any other run.
+- **Result:** the run page shows the design next to the latest render, each section's crop, render, score by round and notes, the live page (served with a sandbox CSP), and **Download zip** (`index.html`, `styles.css`, `tokens.css`, `assets/`).
+
 ## How a run works
 
 ```
@@ -85,6 +136,17 @@ approve (UI/API) ─► apply job: apply the change (or a person did) ─► re-
 - **The queen** rejects findings below the mission's `min_confidence`, merges duplicates, then (with `SWARM_LLM_PROVIDER=openai`) asks the queen model (default `gpt-5`, strict JSON-schema output) to confirm, reject or merge the rest. With no provider, an exhausted budget or a failed call, the rules verdicts stand.
 - **Cost:** every skill run and LLM call is recorded (`skill_runs`, `llm_calls`); `runs.cost_usd` is the LLM spend and `budget.max_usd` caps it.
 
+## The queen's broadcast, escalation and chat
+
+Every run has a **broadcast**: the queen's instructions to every bee (goal, rules, priorities, report language `en` or `bn`, `escalate_below`, ignore filters). It is versioned; a bee reads the latest version each time it claims a cell, and every report records the version it was made under.
+
+- **Version 1** is written after the map: the mission's `broadcast:` seed, which the queen completes with her own rules (with no model, the seed alone).
+- **Re-broadcast:** a person (chat proposal or `POST /api/runs/{id}/broadcasts`), or the queen herself at 30% and 60% of the scan, when the reports so far show noise or a gap. The queen cannot ignore high or critical reports on her own. A new version takes effect on the next cell a bee claims.
+- **Rule bees** (tools) cannot read instructions, so the broadcast acts on their reports: an ignore filter stores a matching report as rejected ("Ignored by broadcast v2"), so it stays visible. **Model bees** read the broadcast as text: role-card skills (`runner: model`, e.g. `skills/text-clarity/skill.yaml`) and the access-control bee.
+- **"Not sure":** a rule report below `escalate_below` goes to the bee model, and up to the queen if the bee model cannot tell either: reported, dismissed, or unresolved (kept for verification). A model bee that answers "unsure" hands its cell to the queen, who does its job. Escalations show in the cell panel and in `GET /api/runs/{id}/escalations`.
+- **Chat:** `POST /api/runs/{id}/chat` `{"text": "...", "cell_id": 12}` (the cell is optional). The queen answers in the asker's language (English or Bangla) from the run's counts, reports, broadcast, log and the cell, and may propose a broadcast change; "Send to the swarm" (or `POST /api/runs/{id}/broadcasts {"chat_message_id": 3}`) makes it the next version. Chat cost is recorded on the run but never refused by its budget.
+- **Demo:** `missions/writing-check.yaml` (40 help-center texts, the `double-words` rule and the `text-clarity` role card). While it runs, ask the queen "skip the repeated-word reports" or "রিপোর্টগুলো বাংলায় লেখো" and send her proposal: the following cells are reported under the new version.
+
 ## Healing
 
 Every confirmed finding gets a **fix**, and some also a **bandage** (temporary protection, e.g. hiding an empty section). Cells move `issue → bandaged → fix_ready → healed`; fixes move `proposed → approved → applied → healed | failed` (or `declined`).
@@ -97,6 +159,9 @@ Every confirmed finding gets a **fix**, and some also a **bandage** (temporary p
 | missing or weak meta description (`seo-tags`) | write meta description | you, on your site | bee model (a ready-to-paste tag) |
 | other head tags (`seo-tags`) | edit page head | you | rules |
 | anything else (broken links, Lighthouse, axe) | manual fix | you | rules (the skill's advice) |
+| code issue (`semgrep`, `access-control`, `gitleaks`) | fix code | engine, as a new branch | queen model, proven by a test in the sandbox |
+| vulnerable package (`osv-scanner`) | upgrade dependency | engine, as a new branch | rules (npm), proven by the test suite |
+| leaked secret (`gitleaks`) | rotate secret (bandage) | you | rules |
 
 - **Policy:** a mission lists actions under `policy.automatic`; everything else waits for approval. On top of that the engine only automates what it applies itself and what rules prepared: text written by a model, text you must write, and changes to your website always wait for you. Unknown action names are logged at startup.
 - **Proof:** after a fix is applied, a bee runs the finding's skill again: on the cell's new content, or for a page on the page loaded again (same allowlist, robots.txt and private-address rules as the crawl; links are only re-checked for broken-link findings). Healed means the same problem (same skill and title, numbers aside) is gone; the result is stored with the fix and shown in the UI and report. "Not healed" keeps what the re-check still finds; you can re-check again after another change.
@@ -109,7 +174,7 @@ Every confirmed finding gets a **fix**, and some also a **bandage** (temporary p
 
 Open the web app, pick a mission and start a run; the page follows it live. Every run in the history opens the same view.
 
-- **Events:** the engine publishes small events (`run`, `cell`, `cells`, `log`) with Postgres `pg_notify` inside the same transaction as the change, so a viewer never sees a change that was rolled back. The API holds one `LISTEN` connection and fans events out to each open stream.
+- **Events:** the engine publishes small events (`run`, `cell`, `cells`, `log`, `fix`, `broadcast`, `chat`) with Postgres `pg_notify` inside the same transaction as the change, so a viewer never sees a change that was rolled back. The API holds one `LISTEN` connection and fans events out to each open stream.
 - **Stream:** `GET /api/runs/{id}/events` sends a `snapshot` first (run, cells with finding counts, the last 200 log lines), then the events. A stream that falls 256 events behind, or loses the listener, is closed; the browser reconnects and gets a fresh snapshot, so nothing is lost for long.
 - **Log:** lines are stored in `run_log`, so a page opened mid-run (or after) shows what happened before it connected.
 - **After the run:** the stream stays open on finished runs, so approvals, re-checks and their results show up live.
@@ -142,6 +207,12 @@ $env:SWARM_DOCKER_TESTS = "1"
 go test -p 1 ./...
 ```
 
+Skill images (`swarm-skill-<name>:dev`) are built from their folder only when they are missing. After changing files in a skill folder (for example `skills/browser/shot.mjs`), rebuild its image:
+
+```powershell
+docker build -t swarm-skill-browser:dev skills/browser
+```
+
 ## Layout
 
 ```
@@ -159,10 +230,12 @@ engine/
   report/      ranked fix list with healing state; JSON and printable HTML
   events/      Postgres NOTIFY publisher and the hub that fans events out
   heal/        fix actions, policy decision, rules-made fixes, model-written text
+  aiskill/     AI bee skills (access-control), spending the run budget
 api/           HTTP handlers, SSE live stream (live.go)
 skills/        container skills: skill.yaml + Dockerfile (browser/ is a shared image for lighthouse and axe)
 missions/      YAML mission definitions
-connectors/    website crawler (Phase 2); sheets, store, github later
+connectors/    website crawler (Phase 2), git repositories (Phase 6); sheets, store later
+samples/       vulnerable-api: a sample repo with planted issues (its own git repo)
 web/           React + TypeScript + Vite + Tailwind: runs page, live run view, hive map
 data/          local files, gitignored (cells/, repos/, pages/, reports/)
 ```

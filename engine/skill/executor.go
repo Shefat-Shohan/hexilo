@@ -17,6 +17,7 @@ const containerOverhead = 2 * time.Minute
 // Executor runs a skill on one cell, whatever its runner.
 type Executor struct {
 	Docker *DockerRunner // nil disables container skills
+	Model  ModelRunner   // nil disables model skills (role cards)
 }
 
 // Run applies the skill's timeout, runs it, and validates the output.
@@ -44,6 +45,16 @@ func (e *Executor) Run(ctx context.Context, s *Skill, cell Cell, content []byte)
 		octx, cancel := context.WithTimeout(ctx, s.Timeout+containerOverhead)
 		defer cancel()
 		out, err = e.Docker.Run(octx, s, cell, content)
+	case RunnerModel:
+		if e.Model == nil {
+			return nil, fmt.Errorf("skill %s: no LLM provider for model skills", s.Name)
+		}
+		tctx, cancel := context.WithTimeout(ctx, s.Timeout)
+		defer cancel()
+		out, err = e.Model(tctx, s, cell, content)
+		if errors.Is(tctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, fmt.Errorf("%w: %s after %s", ErrTimeout, s.Name, s.Timeout)
+		}
 	default:
 		return nil, fmt.Errorf("skill %s: unknown runner %q", s.Name, s.Runner)
 	}

@@ -1,0 +1,68 @@
+# v0.3 demo: a rule bee (double-words) and a model bee with a role card
+# (text-clarity) check 40 help-center texts under the queen's broadcast.
+# While it runs, ask the queen in the chat, e.g. "skip the repeated-word
+# reports" or "write the reports in Bangla", and send her proposal to the
+# swarm: the next cells the bees claim are checked under the new version.
+mission: writing-check
+description: Checks help-center texts for repeated words and for sentences a customer would stumble over.
+
+source:
+  type: list
+  cells:
+    - { key: welcome, content: "Welcome to Hexa Notes. Create your first note with the the plus button at the top.", context: { traffic: 990 } }
+    - { key: sign-up, content: "To sign up, enter your email. We send a link that is valid for 24 hours.", context: { traffic: 960 } }
+    - { key: password-reset, content: "If the reset of the password which was requested by you or by someone acting on behalf of the account owner does not arrive, it should be retried after the propagation window has elapsed.", context: { traffic: 930 } }
+    - { key: pricing-basics, content: "Free accounts keep 100 notes. Pro keeps unlimited notes for $4 a month.", context: { traffic: 910 } }
+    - { key: billing-cycle, content: "Your plan renews renews every month on the day you signed up.", context: { traffic: 880 } }
+    - { key: refunds, content: "Refunds are handled in accordance with the applicable policy in a timely manner.", context: { traffic: 860 } }
+    - { key: sync, content: "Notes sync across your devices within a few seconds when you are online.", context: { traffic: 840 } }
+    - { key: sync-conflicts, content: "In case of divergent CRDT states the merge heuristic resolves it, unless it does not, in which case this gets surfaced.", context: { traffic: 820 } }
+    - { key: offline, content: "You can write notes offline. They upload when you are back online.", context: { traffic: 800 } }
+    - { key: sharing, content: "Share a note with the Share button. People you invite can can read it without an account.", context: { traffic: 780 } }
+    - { key: share-permissions, content: "Editors can change a note. Viewers can only read it. You can change this at any time in Share.", context: { traffic: 760 } }
+    - { key: export, content: "Export leverages our ingestion-agnostic serialization layer to produce portable artifacts.", context: { traffic: 740 } }
+    - { key: import, content: "Import notes from a ZIP file of Markdown files. Each file becomes one note.", context: { traffic: 720 } }
+    - { key: tags, content: "Add tags with #. Click a tag to see every note that has it.", context: { traffic: 700 } }
+    - { key: search, content: "Search looks at titles and text. Put words in quotes to find an exact phrase.", context: { traffic: 680 } }
+    - { key: search-slow, content: "If search is slow, the index may be being rebuilt, which, depending on a number of factors, may take some time.", context: { traffic: 660 } }
+    - { key: trash, content: "Deleted notes stay in Trash for 30 days. After that they are gone for good.", context: { traffic: 640 } }
+    - { key: restore, content: "To restore a note, open Trash and click Restore on the the note.", context: { traffic: 620 } }
+    - { key: two-factor, content: "Turn on two-factor sign-in in Settings, Security. You need an authenticator app.", context: { traffic: 600 } }
+    - { key: lost-phone, content: "Should the second factor become unavailable, recovery is possible subject to verification.", context: { traffic: 580 } }
+    - { key: team-plan, content: "Team plans cost $8 per person per month and add shared folders.", context: { traffic: 560 } }
+    - { key: team-admin, content: "Admins can add and remove remove people from the team in Settings, Team.", context: { traffic: 540 } }
+    - { key: sso, content: "SSO via SAML 2.0 IdP-initiated flows is supported on Enterprise; SP-initiated is on the roadmap.", context: { traffic: 520 } }
+    - { key: data-location, content: "Your notes are stored in the EU, in Frankfurt.", context: { traffic: 500 } }
+    - { key: privacy, content: "We do not read your notes. We do not sell data. You can delete your account at any time.", context: { traffic: 480 } }
+    - { key: delete-account, content: "Deleting your account is final and also deletes all notes after the grace period.", context: { traffic: 460 } }
+    - { key: api, content: "The API lets you read and write notes. Create a key in Settings, Developer.", context: { traffic: 440 } }
+    - { key: rate-limits, content: "Requests beyond the threshold are throttled in a manner proportional to excess.", context: { traffic: 420 } }
+    - { key: webhooks, content: "Webhooks send a POST to your URL when a note changes. We retry three times.", context: { traffic: 400 } }
+    - { key: integrations, content: "Connect Hexa Notes to your calendar to turn events into meeting notes.", context: { traffic: 380 } }
+    - { key: mobile-app, content: "The mobile app works on iOS 16 and Android 12 or newer.", context: { traffic: 360 } }
+    - { key: widgets, content: "Add the Quick Note widget to your home home screen to write a note in one tap.", context: { traffic: 340 } }
+    - { key: shortcuts, content: "Press Ctrl+N for a new note and Ctrl+K to search.", context: { traffic: 320 } }
+    - { key: themes, content: "Choose a light or dark theme in Settings, Appearance.", context: { traffic: 300 } }
+    - { key: accessibility, content: "It supports screen readers, and this is something that we have worked on, it being important.", context: { traffic: 280 } }
+    - { key: status, content: "See if something is down at status.hexanotes.example.", context: { traffic: 260 } }
+    - { key: support, content: "Write to support and we will get back to you as soon as reasonably practicable.", context: { traffic: 240 } }
+    - { key: feedback, content: "Send feedback from the Help menu. We read every message.", context: { traffic: 220 } }
+    - { key: changelog, content: "The changelog lists every release with the the date and what changed.", context: { traffic: 200 } }
+    - { key: legal, content: "Use of the service constitutes acceptance of the terms as amended from time to time hereunder.", context: { traffic: 180 } }
+
+cell: text
+priority: traffic
+skills: [double-words, text-clarity]
+bees: 2
+budget:
+  max_usd: 0.50
+verify:
+  mode: queen
+  min_confidence: 0.5
+
+# The queen's first broadcast starts from this; she adds her own rules.
+broadcast:
+  goal: Make the help center easy to read for customers who are not technical.
+  priorities: [unclear instructions, jargon, vague promises, typos]
+  language: en
+  escalate_below: 0.6

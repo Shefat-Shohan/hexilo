@@ -135,3 +135,22 @@ func TestSetPrices(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenAIImages(t *testing.T) {
+	var got map[string]any
+	o := fakeOpenAI(t, func(w http.ResponseWriter, body map[string]any) {
+		got = body
+		io.WriteString(w, okResponse)
+	})
+	_, err := o.Complete(context.Background(), Request{Role: RoleBee, Prompt: "look",
+		Images: []Image{{MIME: "image/png", Data: []byte{1, 2, 3}, Label: "The design:"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := got["messages"].([]any)
+	parts := msgs[len(msgs)-1].(map[string]any)["content"].([]any)
+	if len(parts) != 3 || parts[1].(map[string]any)["text"] != "The design:" ||
+		parts[2].(map[string]any)["image_url"].(map[string]any)["url"] != "data:image/png;base64,AQID" {
+		t.Fatalf("parts: %v", parts)
+	}
+}

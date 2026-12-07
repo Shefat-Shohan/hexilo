@@ -17,6 +17,8 @@ export type Live = {
   log: LogLine[];
   fixTick: number; // bumps on every fix event
   fixCells: Map<number, number>; // cell id -> fix events seen (to reload that cell's fixes)
+  brainTick: number; // bumps on every new broadcast version
+  chatTick: number; // bumps on every chat message
   connected: boolean;
   error: string | null;
 };
@@ -43,6 +45,8 @@ type Action =
   | { type: "cell"; data: Partial<Cell> & { id: number } }
   | { type: "log"; line: LogLine }
   | { type: "fix"; cellId: number }
+  | { type: "broadcast" }
+  | { type: "chat" }
   | { type: "connected"; value: boolean }
   | { type: "error"; msg: string };
 
@@ -70,7 +74,9 @@ function reducer(s: Live, a: Action): Live {
       const cur = s.cells[i];
       const st = a.data.state;
       // Only a bee handing a cell back may move it backwards.
-      const backwards = st && CELL_RANK[st] < CELL_RANK[cur.state] && !(cur.state === "scanning" && st === "pending");
+      // A section sent round again (image runs) carries its round.
+      const backwards =
+        st && CELL_RANK[st] < CELL_RANK[cur.state] && !(cur.state === "scanning" && st === "pending") && a.data.round === undefined;
       if (backwards) return s;
       const cells = s.cells.slice();
       cells[i] = { ...cur, ...a.data };
@@ -89,6 +95,10 @@ function reducer(s: Live, a: Action): Live {
       fixCells.set(a.cellId, (fixCells.get(a.cellId) ?? 0) + 1);
       return { ...s, fixTick: s.fixTick + 1, fixCells };
     }
+    case "broadcast":
+      return { ...s, brainTick: s.brainTick + 1 };
+    case "chat":
+      return { ...s, chatTick: s.chatTick + 1 };
     case "connected":
       return { ...s, connected: a.value };
     case "error":
@@ -105,6 +115,8 @@ const initial: Live = {
   log: [],
   fixTick: 0,
   fixCells: new Map(),
+  brainTick: 0,
+  chatTick: 0,
   connected: false,
   error: null,
 };
@@ -143,6 +155,8 @@ export function useRunStream(runId: number): Live {
       es.addEventListener("fix", (e) => {
         dispatch({ type: "fix", cellId: JSON.parse((e as MessageEvent).data).data.cell_id });
       });
+      es.addEventListener("broadcast", () => dispatch({ type: "broadcast" }));
+      es.addEventListener("chat", () => dispatch({ type: "chat" }));
       es.addEventListener("log", (e) => {
         const ev = JSON.parse((e as MessageEvent).data);
         dispatch({ type: "log", line: { id: ev.data.id, time: ev.time, level: ev.data.level, msg: ev.data.msg } });

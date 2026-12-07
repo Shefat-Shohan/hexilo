@@ -11,7 +11,8 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}"
 
 FROM alpine:3.22
 # docker-cli: the engine starts container skills through the host's Docker daemon.
-RUN apk add --no-cache ca-certificates wget docker-cli && adduser -D -u 10001 swarm && mkdir -p /data && chown swarm /data
+# git: repo runs clone the repository and push fix branches back to it.
+RUN apk add --no-cache ca-certificates wget docker-cli git && adduser -D -u 10001 swarm && mkdir -p /data && chown swarm /data
 WORKDIR /app
 COPY --from=build /out/engine /app/engine
 COPY skills /app/skills

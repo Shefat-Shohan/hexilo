@@ -36,6 +36,7 @@ const (
 const (
 	ApplyAuto   = "auto"   // the engine writes the new content back
 	ApplyManual = "manual" // a person makes the change, then asks for a re-check
+	ApplyBranch = "branch" // code: the engine commits the change to a new branch of the repo
 )
 
 // Policy decisions.
@@ -53,11 +54,20 @@ const (
 	ActMetaDescription    = "write meta description"
 	ActEditPageHead       = "edit page head"
 	ActManualFix          = "manual fix"
+
+	// Repositories (Phase 6).
+	ActFixCode           = "fix code"           // a code change plus a test that proves it
+	ActUpgradeDependency = "upgrade dependency" // move a vulnerable package to its fixed version
+	ActRotateSecret      = "rotate secret"      // bandage: a person replaces the leaked value where it is issued
 )
 
 // Known lists every action, for checking mission policies.
 var Known = []string{ActRemoveRepeatedWord, ActRewriteText, ActWriteText, ActHideSection,
-	ActMetaDescription, ActEditPageHead, ActManualFix}
+	ActMetaDescription, ActEditPageHead, ActManualFix, ActFixCode, ActUpgradeDependency, ActRotateSecret}
+
+// InRepo reports whether an action changes a repository (prepared with a
+// checkout and the test sandbox rather than by the Writer).
+func InRepo(action string) bool { return action == ActFixCode || action == ActUpgradeDependency }
 
 // Cell is what a fixer sees of a cell.
 type Cell struct {
@@ -121,6 +131,12 @@ func Plan(c Cell, f Finding) []string {
 		return []string{ActMetaDescription}
 	case c.Type == "page" && f.Skill == "seo-tags":
 		return []string{ActEditPageHead}
+	case c.Type == "file" && f.Skill == "gitleaks":
+		return []string{ActRotateSecret, ActFixCode}
+	case c.Type == "file" && f.Skill == "osv-scanner":
+		return []string{ActUpgradeDependency}
+	case c.Type == "file":
+		return []string{ActFixCode}
 	default:
 		return []string{ActManualFix}
 	}
@@ -128,7 +144,7 @@ func Plan(c Cell, f Finding) []string {
 
 // KindOf returns whether an action is a bandage or a fix.
 func KindOf(action string) string {
-	if action == ActHideSection {
+	if action == ActHideSection || action == ActRotateSecret {
 		return KindBandage
 	}
 	return KindFix
@@ -179,6 +195,11 @@ func (w *Writer) Prepare(ctx context.Context, action string, c Cell, f Finding, 
 			p.NeedsInput = true
 		}
 		p.After = `<meta name="description" content="` + attrEscape(desc) + `">`
+	case ActRotateSecret:
+		p.Apply, p.Before = ApplyManual, ""
+		p.Summary = "Replace (rotate) this secret where it is issued, and revoke the old value: it is in the repository's history, " +
+			"so anyone with access to the code has it. Removing it from the code does not undo that."
+		p.After = strings.Join(f.Evidence, "\n")
 	case ActEditPageHead:
 		p.Apply, p.Before = ApplyManual, ""
 		p.Summary = f.SuggestedFix

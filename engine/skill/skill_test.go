@@ -130,3 +130,19 @@ func TestInputArchive(t *testing.T) {
 		t.Fatal("escaping ref accepted")
 	}
 }
+
+func TestMatchesPath(t *testing.T) {
+	s := &Skill{Paths: []string{"*.js", "config/*.yaml"}}
+	for p, want := range map[string]bool{"src/app.js": true, "app.ts": false, "config/a.yaml": true, "deep/config/a.yaml": false, "": true} {
+		c := Cell{Context: map[string]any{}}
+		if p != "" {
+			c.Context["path"] = p
+		}
+		if got := s.MatchesPath(c); got != want {
+			t.Errorf("%q: got %v", p, got)
+		}
+	}
+	if !(&Skill{}).MatchesPath(Cell{Context: map[string]any{"path": "x.go"}}) {
+		t.Error("skill without paths should match")
+	}
+}

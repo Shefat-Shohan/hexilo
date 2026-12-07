@@ -77,6 +77,11 @@ export function FindingCard({ f, children }: { f: Finding; children?: ReactNode 
       <div className="flex flex-wrap items-center gap-2">
         <SeverityBadge severity={f.severity} />
         <span className="font-mono text-[11px] text-zinc-500">{f.skill}</span>
+        {!!f.broadcast_version && (
+          <span className="rounded bg-amber-400/10 px-1.5 font-mono text-[10px] text-amber-300/80" title="The queen's broadcast version the bee worked under">
+            v{f.broadcast_version}
+          </span>
+        )}
         <span className={`ml-auto text-xs ${v.style}`}>{v.label}</span>
       </div>
       <h3 className="mt-1.5 text-sm font-medium text-zinc-100">{f.title}</h3>
@@ -98,7 +103,7 @@ export function FindingCard({ f, children }: { f: Finding; children?: ReactNode 
       )}
       {f.verdict_reason && (
         <p className="mt-2 border-t border-zinc-800 pt-2 text-xs leading-relaxed text-zinc-400">
-          <span className="text-zinc-500">{f.verified_by?.startsWith("queen") ? "Queen" : "Rules"}: </span>
+          <span className="text-zinc-500">{verifier(f.verified_by)}: </span>
           {f.verdict_reason}
           <span className="ml-1 text-zinc-600">({Math.round(f.confidence * 100)}% bee confidence)</span>
         </p>
@@ -106,6 +111,12 @@ export function FindingCard({ f, children }: { f: Finding; children?: ReactNode 
       {children}
     </article>
   );
+}
+
+function verifier(by?: string) {
+  if (by?.startsWith("queen")) return "Queen";
+  if (by?.startsWith("broadcast")) return `Ignored by broadcast ${by.slice(10)}`;
+  return "Rules";
 }
 
 // Page chips in the fix list take the colour of their fix's state.

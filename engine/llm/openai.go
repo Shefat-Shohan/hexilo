@@ -3,6 +3,7 @@ package llm
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,7 +67,18 @@ func (o *OpenAI) Model(role Role) string { return o.models[role] }
 
 type chatMessage struct {
 	Role    string `json:"role"`
-	Content string `json:"content"`
+	Content any    `json:"content"` // a string, or parts with images
+}
+
+type contentPart struct {
+	Type     string    `json:"type"` // text | image_url
+	Text     string    `json:"text,omitempty"`
+	ImageURL *imageURL `json:"image_url,omitempty"`
+}
+
+type imageURL struct {
+	URL    string `json:"url"`
+	Detail string `json:"detail,omitempty"`
 }
 
 type chatRequest struct {
@@ -136,7 +148,19 @@ func (o *OpenAI) Complete(ctx context.Context, req Request) (*Response, error) {
 	if req.System != "" {
 		body.Messages = append(body.Messages, chatMessage{Role: "system", Content: req.System})
 	}
-	body.Messages = append(body.Messages, chatMessage{Role: "user", Content: req.Prompt})
+	if len(req.Images) == 0 {
+		body.Messages = append(body.Messages, chatMessage{Role: "user", Content: req.Prompt})
+	} else {
+		parts := []contentPart{{Type: "text", Text: req.Prompt}}
+		for _, im := range req.Images {
+			if im.Label != "" {
+				parts = append(parts, contentPart{Type: "text", Text: im.Label})
+			}
+			parts = append(parts, contentPart{Type: "image_url", ImageURL: &imageURL{
+				URL: "data:" + im.MIME + ";base64," + base64.StdEncoding.EncodeToString(im.Data), Detail: "high"}})
+		}
+		body.Messages = append(body.Messages, chatMessage{Role: "user", Content: parts})
+	}
 	if req.Schema != nil {
 		body.ResponseFormat = &responseFormat{Type: "json_schema", JSONSchema: &jsonSchema{Name: "result", Schema: req.Schema, Strict: true}}
 	}

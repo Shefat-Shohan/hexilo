@@ -1,16 +1,24 @@
 # Swarm Platform: Project Plan
 
-Draft v0.1 · 7 December 2026
+Draft v0.3 · 7 December 2026
+
+**Changes in v0.3:** added **Mission 3: 3D modeling**, to be built right after the web missions (Phases 6 and 7).
+
+**Changes in v0.2:** the first build targets **general websites** (any URL), not a specific CMS. CMS plugins move to later. The first build has three parts:
+
+1. **The swarm itself:** bees with a "little brain" that follow the queen's instructions
+2. **Mission 1: Website health and SEO** for any URL
+3. **Mission 2: Image to website,** where the swarm builds a real web page from an image
 
 ---
 
 ## 1. Summary
 
-One smart **queen** model coordinates many cheap **bees**. The queen plans, sets priorities, verifies findings and decides what happens next. Each bee does one small check on one small piece of work.
+One smart **queen** model coordinates many cheap **bees**. The queen understands the goal, writes the instructions every bee follows, checks the bees' work and steers the swarm while it runs. Each bee has a **little brain**: it knows one job, sees only its own small piece of the work, follows the queen's current instructions, and reports back in a fixed format.
 
-The same engine runs many **missions** (website health, catalog cleanup, code security and more). It shows the work live on a **hive map** and **heals** what it finds: a temporary bandage first, then a proper fix with proof that it worked. Low-risk fixes apply automatically; everything else waits for approval.
+The same engine runs different **missions**, shows the work live on a **hive map**, and the queen **talks back** in plain language: what it found and how to fix it.
 
-**Web and software first.** Physical swarms (devices, drones) come later and reuse the same engine and bee brains.
+**Order:** general websites first → 3D modeling → CMS plugins (WordPress and others) → more missions → physical swarms later.
 
 ---
 
@@ -18,176 +26,305 @@ The same engine runs many **missions** (website health, catalog cleanup, code se
 
 | Term | Meaning |
 |---|---|
-| **Hive** | The thing being worked on: a website, a store catalog, a code repo, a sheet |
-| **Cell** | One small unit of work: a page, a product, a file, a row |
-| **Bee** | A cheap worker that runs one skill on one cell |
-| **Skill** | A single check or fix, packaged with a standard input and output |
-| **Queen** | A strong AI model. Maps the hive, sets priorities, confirms or rejects findings, merges duplicates, decides healing, and can write new missions |
-| **Mission** | A plug-in that describes the source, cell type, priorities, skills, healing and policy |
-| **Demand** | The priority signal. Riskier or busier cells attract more bees |
-| **Bandage** | Immediate, temporary protection while the real fix is prepared |
-| **Fix** | The proper repair, delivered with a proof (a test or a re-check) |
-| **Policy** | Rules for what heals automatically and what needs human approval |
+| **Hive** | What the swarm works on: a website, an image being turned into a website, or an object being modeled in 3D |
+| **Cell** | One small unit of work: a page, a section of a page, an image, one part of a 3D object |
+| **Bee** | A cheap worker with a little brain that does one job on one cell |
+| **Role card** | A bee's fixed job description: what it does, what it outputs, examples |
+| **Broadcast** | The queen's current instructions to every bee in the run: goal, rules, priorities, style |
+| **Board** | The shared space (database tables) where cells, claims, findings and messages live |
+| **Queen** | A strong AI model. Maps the hive, writes the broadcast, verifies findings, merges duplicates, steers the run, reports and chats |
+| **Mission** | A plug-in that defines source, cells, bee roles, checks, fixes and policy |
+| **Demand** | Priority signal. More important cells attract bees first |
+| **Escalation** | A bee that is unsure hands the cell up instead of guessing |
+| **Fix pack** | For general websites: ready-to-use fixes (code snippets, optimised files, server rules) |
 
 ---
 
 ## 3. Principles
 
 1. **Engine general, missions specific.** A new use case is a new mission, never an engine change.
-2. **Rules before AI.** Deterministic tools do most checks fast and almost free. AI bees only handle judgment calls.
-3. **The queen verifies before a human sees anything.** False alarms destroy trust faster than missed issues.
-4. **Every fix comes with proof.** A passing test or a clean re-check, or it is not "healed".
-5. **Autonomy is earned.** Start with "find, fix, propose". Auto-apply only fix types that have proven safe.
-6. **Customer code never runs on the engine host.** Always in a sandbox.
-7. **Know the cost of every run.** Token and compute cost per run, per mission, per customer.
-8. **Only work on what the customer owns or is authorised for.** Verify ownership before any scan.
+2. **Little brains, clear instructions.** Bees know one job, see one cell, and follow the broadcast. All intelligence about the big picture lives in the queen.
+3. **Rules before AI.** Deterministic tools do most checks. AI bees handle judgement. The queen handles the whole picture.
+4. **"I'm not sure" is a valid answer.** Bees escalate rather than guess.
+5. **The queen verifies before a human sees anything.** False alarms destroy trust.
+6. **Every fix or build comes with proof:** a re-check, a passing test, or a measured visual match.
+7. **Know the cost of every run.**
+8. **Be a polite crawler.** Respect robots.txt, rate-limit, cap pages. Fixes and deep scans only for sites the user owns.
 
 ---
 
-## 4. How a run works
+## 4. The swarm: bees with a little brain
 
-1. **Connect** a source through a connector (website URL, store, sheet, repo).
-2. **Map:** the queen splits the hive into cells and assigns demand.
-3. **Scan:** bees claim cells (a database row lock), run their skills, and report findings.
-4. **Verify:** the queen confirms, rejects or merges each finding.
-5. **Bandage:** applied right away if the mission defines one and policy allows.
-6. **Fix:** a fixer bee prepares the fix plus its proof.
-7. **Policy:** low-risk fixes apply automatically; others wait for approval.
-8. **Re-check:** a bee re-checks the cell; it is marked healed and the report updates.
+This is the core of everything and gets built first.
 
-**Cell states:**
+### 4.1 What a bee is
 
-| From | To | When |
-|---|---|---|
-| pending | scanning | a bee claims it |
-| scanning | clean / suspected / error | every skill ran; findings make it suspected; all skills failing makes it error |
-| suspected | issue | the queen confirmed at least one finding |
-| suspected | clean | every finding was rejected (false alarm) or merged away |
-| issue | bandaged → fix ready → healed | bandage applied; a fix waits for approval; every fix passed its re-check |
+A bee's brain is assembled from three parts, and it produces one structured output:
 
-**Finding states:** suspected → confirmed, rejected (false alarm) or merged (duplicate of another finding).
+```
+  queen's broadcast   (shared by all bees in this run)
++ role card           (fixed for this kind of bee)
++ its cell            (only its own small piece of work)
+→ structured output   (findings, or code, as JSON)
+```
 
-**Demand:** a mission's `priority` names a numeric field in each cell's context (e.g. traffic or sales). Bees always claim the highest-demand pending cell first.
+- **Role card:** one job, allowed outputs, 2–3 examples. Short.
+- **Local view:** only its cell (one page's extract, one section of an image). Never the whole site.
+- **Broadcast:** what matters right now, from the queen.
+- **No long memory.** Anything shared goes through the board.
 
----
+**A bee can only do five things:**
 
-## 5. Missions
+| Move | Meaning |
+|---|---|
+| `claim` | Take a free cell (database row lock) |
+| `work` | Run its job on the cell |
+| `report` | Write output to the board, with evidence and confidence |
+| `escalate` | "Not sure": hand the cell to a stronger brain or the queen |
+| `release` | Give the cell back (e.g. timeout) |
 
-### Launch missions
+**Three brain sizes, cheapest first:**
 
-**Website health**
-- Cells: pages
-- Checks: broken links, slow pages, missing or weak SEO tags, mobile layout problems, accessibility issues
-- Healing: prioritised fix list; direct edits where the site's CMS allows
+1. **Rule tool** (no AI): Lighthouse, link checker, HTML parser, image diff
+2. **Small, cheap model:** judgement on one cell
+3. **Queen (strong model):** only for escalations and the big picture
 
-**Catalog cleanup**
-- Cells: products
-- Checks: missing price or photo, wrong category, duplicate listings, weak descriptions
-- Healing: corrections and rewrites, with approval for anything customer-facing
+Later: small models fine-tuned per role, and learned brains trained in simulation.
 
-### Next
+### 4.2 The queen's broadcast
 
-**Code security**
-- Cells: files and endpoints
-- Checks: missing login or admin checks, users reaching other users' data, hard-coded secrets, injection risks, unsafe uploads, missing rate limits, leaked error details, outdated packages
-- Healing: bandage (gateway rule, key rotation, rate limit), then a fix pull request with a proof test
-
-### Later
-
-- **Data quality:** rows in a sheet or database (duplicates, typos, invalid phone numbers)
-- **Document review:** clauses in contracts or policies (risky terms, missing sections, expired dates)
-- **Brand consistency:** posts and site copy (tone, spelling, outdated prices)
-
-### Other modes on the same engine (later)
-
-- **Data explorer:** each bee is one real record; the swarm rearranges when you ask questions
-- **Solver:** routes and schedules through swarm optimisation, described in plain language
-- **What-if simulators:** building power planner, evacuation, crowd flow
-
----
-
-## 6. Mission definition format
-
-Missions are YAML files in `missions/`, validated against `engine/mission/schema.json`, then checked against the installed skills.
+The queen writes the broadcast at the start of a run and can **re-broadcast mid-run** to steer the swarm. For example: "too many false alarms on alt text, only report images wider than 20 px".
 
 ```yaml
-mission: catalog-cleanup
-source:
-  type: store                  # Phase 1 supports `list` (inline cells); store, website, sheet and repo connectors come later
-cell: product
-priority: sales_last_30_days   # numeric context field; busy products get bees first
-skills: [missing-price-or-photo, wrong-category, duplicate-listing, weak-description]
-bees: 8                        # concurrent bees per run
-budget:
-  max_usd: 2.00                # LLM spend cap per run, checked before each call
-verify:
-  mode: queen                  # queen | rules | none
-  min_confidence: 0.5          # below this the rules pass rejects a finding as a false alarm
-heal:
-  bandage: hide listing if price is missing
-  fix: correct category, rewrite description
-policy:
-  automatic: [correct category]
-  ask_me: [rewrite description, hide listing]
+broadcast:
+  version: 2
+  mission: website-health
+  goal: "Find what hurts speed, SEO and usability on example.com"
+  rules:
+    - "Report only what you can prove with evidence from your cell"
+    - "If confidence is below 0.6, escalate instead of reporting"
+    - "Only report images wider than 20 px"        # added in version 2
+  priorities: [broken pages, speed, seo, accessibility]
+  language: en                                     # or bn for Bangla reports
 ```
 
-See `missions/dummy-text.yaml` for a complete, runnable example.
+Bees always read the latest broadcast version when they claim a new cell.
 
-**Queen-written missions:** a user describes a goal in plain language ("make sure all my product listings are complete and look professional"). The queen drafts the mission, the user adjusts it, and the swarm runs it.
+### 4.3 The queen's jobs
+
+1. **Map:** split the hive into cells and set demand
+2. **Instruct:** write the broadcast
+3. **Verify:** confirm, reject or merge bee reports
+4. **Steer:** re-broadcast when patterns appear
+5. **Decide:** handle escalations
+6. **Report and talk back:** summary, fixes, and a chat that answers questions
+
+### 4.4 The board (database tables)
+
+`hives` · `cells` · `claims` · `broadcasts` (versioned) · `reports` · `escalations` · `findings` (after verification) · `artifacts` (files) · `runs` (with cost)
+
+### 4.5 Cost
+
+The broadcast and role cards are the same across thousands of bee calls, so **prompt caching** makes repeated calls cheap. Non-urgent runs can use **batch processing**. Every model call is logged with its token cost per run.
 
 ---
 
-## 7. Skill contract
+## 5. Mission 1: Website health and SEO (any URL)
 
-Every skill follows one contract, whatever language it is written in.
+### Input
+A URL (and its sitemap if available). Page cap per run.
 
-**Input:** one cell
+### Cells
+Pages, found through the sitemap plus a polite crawl.
 
-```json
-{ "cell_id": "c_123", "type": "page", "ref": "pages/run_42/c_123.html", "context": { "url": "https://example.com/about" } }
-```
+### Bees
 
-**Output:** zero or more findings
+**Rule bees (no AI)**
+- HTTP status, redirect chains, broken internal and external links
+- Server response time, page weight, image sizes and formats
+- Lighthouse: performance, SEO, accessibility, best practices
+- Title and meta description: present, length, duplicates across pages
+- Heading structure (one H1, logical order)
+- Canonical, robots meta, sitemap.xml and robots.txt present
+- Open Graph and social tags, structured data present
+- Mobile viewport, HTTPS, mixed content, SSL certificate expiry
 
-```json
-{ "skill": "broken-links", "severity": "medium", "title": "3 links on this page return 404",
-  "evidence": ["/old-offer", "/blog/2023", "/team"], "suggested_fix": "Remove or redirect these links", "confidence": 0.97 }
-```
+**AI bees (little brains)**
+- Does the title and description match what the page is actually about?
+- Thin or near-duplicate content
+- Alt text suggestions (vision model looks at the image)
+- Suggested rewrites for titles, descriptions and headings
 
-**Packaging rules**
-- Each skill is a container
-- Input folder mounted read-only, plus one writable output folder
-- Hard timeout per cell
-- No network access unless the skill declares that it needs it
+### Queen
+- Groups site-wide issues ("missing meta description on 37 pages" is one finding, not 37)
+- Ranks by impact
+- Writes the plain-language report: what, why it matters, how to fix
+- Answers questions in chat (English or Bangla)
+
+### Fix packs (general websites, no CMS)
+- Ready-to-paste HTML (meta tags, heading fixes, alt text)
+- Optimised image files to download (compressed, WebP)
+- Server rules for redirects and caching (Apache, Nginx)
+- A drafted message to the hosting company when the issue is server-side
+
+### Output
+Hive map of pages, health score, grouped findings, fix packs, chat.
 
 ---
 
-## 8. Tech stack
+## 6. Mission 2: Image to website
 
-| Layer | Choice | Why |
+The swarm turns an image (a design mockup or screenshot) into a real, working web page. It also checks itself against the image until it matches.
+
+### Input
+- An image (design mockup, screenshot, sketch)
+- Optional instructions ("for a coffee shop", "Bangla and English", "make the button say Order now")
+- Target width (desktop first, mobile check after)
+
+### Pipeline
+
+1. **Queen reads the image** and writes the broadcast:
+   - **Layout map:** sections (nav, hero, features, cards, footer) with their position on the image
+   - **Design tokens:** colours sampled from the image, type scale, spacing scale, corner radius
+   - **Content:** text read from the image; placeholders where unreadable
+   - **Image assets plan:** crop from the source, placeholder, or generated
+   - **Rules:** semantic HTML, mobile-first CSS, accessible, use tokens only, no external scripts
+2. **Builder bees:** one per section. Each sees only its section of the image plus the broadcast, and writes HTML and CSS for that section only.
+3. **Assemble:** the engine stitches the sections into one page.
+4. **Render:** a headless browser (Playwright) renders the page at the image's width and takes a screenshot.
+5. **Diff bees:** compare each section of the screenshot with the same section of the original image, give a visual match score, and mark where it's off.
+6. **Fix bees:** sections below the target are rebuilt using the diff feedback ("button 12 px too low, colour too light"). This repeats for a fixed maximum number of rounds.
+7. **Health and SEO bees** run Mission 1's checks on the result, so the generated page passes its own health check.
+8. **Queen final review:** consistency across sections, mobile layout check, export.
+
+### Output
+- Static HTML and CSS (download as a zip)
+- Report: visual match per section, health score
+- Live view: the hive map shows sections assembling and their match scores rising
+
+### Visual match target
+Start with ~90% match per section and tune it on real test images. Pixel-perfect is the aim; "very close and fully responsive" is the realistic standard for v1.
+
+---
+
+## 7. Mission 3: 3D modeling (after the web missions)
+
+The swarm builds a 3D model of an object. It reuses the swarm core and Mission 2's render-and-compare loop, but compares from **several angles** instead of one flat image.
+
+### Input
+- Photos from several angles (best), one image, a text description, or a sketch with measurements
+- Purpose: **visual** (web, AR, games) or **exact** (3D printing, manufacturing)
+
+### Two routes, chosen by the queen
+
+| Route | Best for | How |
 |---|---|---|
-| Engine (queen loop, scheduler, bees) | **Go** | Goroutines run thousands of bees cheaply; one binary; low hosting cost; team already knows it |
-| Work queue and cell claiming | **PostgreSQL + River** | A bee claiming a cell is a row lock (`SELECT … FOR UPDATE SKIP LOCKED`); no extra infrastructure |
-| Messaging (later) | **NATS** | Only when bees run across many machines |
-| Database | **PostgreSQL + pgvector** | Missions, runs, findings, customers; similarity search for code and products |
-| File storage | **Local disk now**, S3-compatible (e.g. Cloudflare R2) later | Behind a storage interface, so the switch is a config change |
-| AI layer | **Own thin provider interface** | Any LLM; strong model for the queen, cheap model for bees; structured JSON outputs; prompt caching and batch processing for cost |
-| Bee skills | **Containers with one contract** | Reuse proven tools: Semgrep, gitleaks, OSV-Scanner (code); Lighthouse, axe-core, Playwright (websites) |
-| Sandbox | **Docker first**, Firecracker microVMs or a hosted sandbox (e.g. E2B) later | Run customers' code and tests safely |
-| Frontend | **React + TypeScript + Vite, Tailwind** | Team already knows it |
-| Hive map | **Canvas 2D → PixiJS → WebGPU** | Move up only as bee counts grow |
-| Live updates | **Server-Sent Events or WebSockets from Go** | Live map and log |
-| Connectors | **Website crawler, Google Sheets API, WooCommerce/Shopify APIs, GitHub App** | Sources for the first missions |
-| Hosting | **Docker Compose on one machine** | Kubernetes only when truly needed |
-| Monitoring | **OpenTelemetry + Grafana**, plus token cost per run | Needed to price missions |
-| Payments | **SSLCommerz or bKash locally; Paddle or Lemon Squeezy internationally** | Confirm Stripe availability for Bangladeshi businesses before relying on it |
-| Learned bee brains (later) | **Python + PyTorch, exported to ONNX** | Training happens offline; the trained brain runs in the Go engine or a GPU shader |
+| **Parametric** (model as code) | Structured objects with real dimensions: furniture, boxes, enclosures, mugs, spare parts | Bees write code (CadQuery, OpenSCAD or Blender scripts) for one part each. Exact and editable: change "leg height 45 cm" and it rebuilds |
+| **Reconstruction** | Realistic models of real objects from photos | The swarm orchestrates existing tools: photo scanning (photogrammetry), 3D Gaussian Splatting, image-to-3D AI models |
+
+### Pipeline (parametric route, v1)
+
+1. **Queen reads the input** and writes the broadcast: the object, its parts (for a chair: seat, legs, back, joints), dimensions and proportions, units, materials and colours, level of detail, purpose.
+2. **Builder bees:** one per part. Each writes code for its part only.
+3. **Assembler:** joins the parts and applies constraints (alignment, contact, symmetry).
+4. **Render bees:** render the model from 6–8 fixed angles, matching the input photo angles where known.
+5. **Diff bees:** compare each view with the input (outline and appearance), give a match score per view, and write notes like "back too tall" or "legs too thin".
+6. **Fix bees:** adjust the parameters of the parts that are off. Repeats up to a fixed number of rounds.
+7. **Check bees:**
+   - 3D printing: closed (watertight) shape, wall thickness, overhangs
+   - Web and AR: polygon count, file size
+   - Everything: consistent scale and units
+8. **Queen final review** and export.
+
+### Output
+- **STL** (3D printing), **GLB/glTF** (web and AR), **USDZ** (Apple AR), **STEP** (engineering CAD, parametric route)
+- A browser 3D viewer (three.js) where the parts form the hive map, with a match score per view
+- Editable parameters ("leg height: 45 cm") that rebuild the model
+
+### Limits for v1
+- From one photo, the back of the object is a guess. Ask for several angles and mark guessed areas clearly.
+- Exact measurements only when they are given as input.
+- Start with simple structured objects. Organic shapes (faces, animals, clothing) come later through the reconstruction route.
+
+### Use cases
+3D and AR product views for online shops, 3D-printed spare parts, game and AR assets, quick room or building models.
 
 ---
 
-## 9. Storage (local first)
+## 8. Talking back
 
-### Interface
+- **Summary first:** score, top 3 issues, what can be fixed right away
+- **Every finding:** what it is, why it matters, how to fix it, plus its fix pack
+- **Chat:** "why is my homepage slow?", "show only mobile problems", "write the message to my host", "make the hero section match better"
+- **Languages:** English and Bangla
+- **Later:** voice, weekly email summary
+
+---
+
+## 9. Mission definition format
+
+```yaml
+mission: website-health
+source: url
+cell: page
+priority: [homepage, top-level pages, everything else]
+bees:
+  rule:  [http-status, links, lighthouse, meta-tags, headings, images, ssl]
+  ai:    [title-match, thin-content, alt-text, rewrites]
+verify: queen
+output: [report, fix-pack, hive-map]
+limits:
+  max_pages: 200
+  crawl_rate: 1 request per second
+```
+
+---
+
+## 10. Skill contract
+
+**Input:** one cell plus the current broadcast
+
+```json
+{ "cell_id": "c_123", "type": "page", "ref": "pages/run_42/c_123.html",
+  "context": { "url": "https://example.com/about" }, "broadcast_version": 2 }
+```
+
+**Output:** findings (or an artifact for builder bees)
+
+```json
+{ "skill": "meta-tags", "severity": "medium", "title": "Meta description missing",
+  "evidence": ["<head> has no meta description"], "fix": "<meta name=\"description\" content=\"…\">",
+  "confidence": 0.98 }
+```
+
+**Packaging:** each skill is a container. Input is read-only, with one writable output folder, a hard timeout, and no network unless the skill declares it.
+
+---
+
+## 11. Tech stack
+
+| Layer | Choice |
+|---|---|
+| Engine (queen loop, scheduler, bee runtime) | **Go** |
+| Work queue and cell claiming | **PostgreSQL + River** (`SELECT … FOR UPDATE SKIP LOCKED`) |
+| Database | **PostgreSQL + pgvector** |
+| File storage | **Local disk now** behind a storage interface; S3-compatible later |
+| AI layer | **Own provider interface**; strong **vision-capable** model for the queen; cheap models for bees; structured JSON outputs; prompt caching; batch |
+| Crawling and rendering | **Playwright** (headless Chromium) in a Node skill container |
+| Website checks | **Lighthouse**, **axe-core**, own link checker and HTML parser |
+| Image diff | **SSIM / pixel diff** (e.g. pixelmatch) in a skill container |
+| Image optimisation | **sharp** or **libvips** (compress, WebP) |
+| Bee skills | **Containers** with one input/output contract |
+| Frontend | **React + TypeScript + Vite, Tailwind** |
+| Hive map | **Canvas 2D** first, PixiJS / WebGPU later |
+| Live updates | **Server-Sent Events** from Go |
+| 3D modeling (Mission 3) | **CadQuery or OpenSCAD** (model as code), **Blender** headless (rendering, conversion), **trimesh** (mesh checks), **three.js** (browser viewer); later photogrammetry (e.g. COLMAP), 3D Gaussian Splatting and image-to-3D models |
+| Hosting | **Docker Compose** on one machine; a separate GPU worker later for heavy 3D jobs |
+| Monitoring | **OpenTelemetry + Grafana**, token cost per run |
+
+---
+
+## 12. Storage (local first)
 
 ```go
 type Storage interface {
@@ -196,172 +333,173 @@ type Storage interface {
     Delete(ctx context.Context, key string) error
     List(ctx context.Context, prefix string) ([]string, error)
 }
-// LocalStorage now (a root folder), S3Storage later. Nothing else changes.
 ```
-
-### Layout
 
 ```
 data/
-  repos/<run-id>/     # cloned repos, deleted after each run
-  pages/<run-id>/     # crawled website pages
-  reports/<run-id>/   # findings, fix diffs, exported reports
+  pages/<run-id>/       # crawled pages and screenshots
+  builds/<run-id>/      # image-to-website: sections, renders, diffs, final site
+  reports/<run-id>/     # findings, fix packs, exports
 ```
 
-### Rules
-
-- **Store keys, not paths.** The database holds `reports/<run-id>/summary.json`, never a full disk path.
-- **Keep `data/` out of the code repo** (or in `.gitignore`).
-- **Clean up:** delete cloned repos after each run; keep reports.
-- **Back up nightly:** copy `data/` and dump Postgres to another drive (restic is a good free tool).
-- **Skills see only their run folder** (read-only) plus their own output folder.
-- **Encrypt the disk** (BitLocker, FileVault or LUKS); customer code and data will live on it.
-- **Move to R2/S3** when the engine runs on more than one machine, or when backups become a chore.
+- Store **keys, not paths**, in the database
+- Keep `data/` out of the code repo
+- Delete crawl snapshots after the run; keep reports and builds
+- Nightly backup of `data/` and a Postgres dump
+- Encrypt the disk
 
 ---
 
-## 10. Repo layout
+## 13. Repo layout
 
 ```
 swarm/
-  engine/      # queen loop, scheduler, policy (Go)
-  skills/      # one folder per bee skill, each a container
-  missions/    # YAML mission definitions
-  connectors/  # website, sheets, store, github
-  api/         # HTTP + live updates (Go)
-  web/         # React app with the hive map
-  data/        # local files (gitignored)
+  engine/
+    queen/       # map, broadcast, verify, steer, report
+    bees/        # bee runtime: claim, work, report, escalate, release
+    board/       # database access
+    scheduler/
+  skills/
+    health/      # http-status, links, lighthouse, ssl, images
+    seo/         # meta-tags, headings, title-match, rewrites
+    build/       # section-builder, assembler
+    render/      # playwright render + screenshot
+    diff/        # visual match per section
+    model3d/     # part-builder, assembler, render-views, mesh-checks
+  missions/
+    website-health.yaml
+    image-to-website.yaml
+    object-to-3d.yaml
+  api/           # HTTP + SSE
+  web/           # React app: hive map, report, chat
+  data/          # local files (gitignored)
 ```
 
 ---
 
-## 11. Roadmap
+## 14. Roadmap
 
 Time estimates to be set with the team.
 
+**Status (7 December 2026):** v0.3 replaces v0.2 ([Swarm Platform Plan v0.2.md](Swarm%20Platform%20Plan%20v0.2.md)), whose Met notes have the detail. Already built under v0.2 and kept: the engine core, website health, the live hive map, **healing and policy** (bandages, fixes with re-check proof, approvals, HTML report) and **code security** (local repositories: Semgrep, gitleaks, OSV-Scanner, an access-control AI bee, fix branches proven by tests). Catalog cleanup was skipped. The Phase 1 and 3 gaps (versioned broadcast with re-broadcast and queen steering, escalation, role cards, queen chat in English and Bangla) are closed; see the Met notes. Next: Phase 4.
+
 ### Phase 0: Setup
-- [x] Repo, folder layout, config, `.env` handling
-- [x] Docker Compose: engine, Postgres, web shell
+- [x] Repo, config, `.env`, Docker Compose (engine, Postgres, web shell)
 - [x] Storage interface with `LocalStorage`
-- [x] Basic CI (build, lint, tests)
+- [x] Basic CI
 
-**Done when:** `docker compose up` starts the engine, database and an empty web app.
+**Done when:** `docker compose up` starts everything.
 
-### Phase 1: Engine core
-- [x] Data model: hives, cells, runs, findings, missions
-- [x] Mission loader (YAML + schema validation)
-- [x] Scheduler with River; cell claiming via `SKIP LOCKED`
-- [x] Skill runner (containers, mounts, timeouts)
-- [x] LLM provider interface; queen verify step (confirm, reject, merge)
-- [x] Cost tracking per run, with a per-run budget cap
+### Phase 1: The swarm core
+- [x] Board tables; River-based claiming
+- [x] Bee runtime: role cards, the five moves, rule-tool and model bees *(role cards are `runner: model` skills; "unsure" hands a cell or a report up)*
+- [x] Queen loop: map, broadcast (versioned), verify and merge, re-broadcast, escalations *(re-broadcast by a person, a chat proposal, or the queen at 30% and 60% of the scan)*
+- [x] Provider interface (vision-capable queen), structured outputs, cost logging
 
-**Done when:** a dummy mission runs end to end on a list of cells and stores verified findings.
+**Done when:** a test mission with two bee types runs end to end, and a mid-run re-broadcast visibly changes what bees report.
 
-### Phase 2: Mission 1, website health
-- [x] Polite crawler (respects robots.txt and rate limits)
-- [x] Skills: broken links, Lighthouse (speed, SEO), axe-core (accessibility), SEO tags
-- [x] Queen verification, merging and ranking
-- [x] Report data (JSON)
+**Met (7 December 2026):** run 17 of `writing-check` (40 texts; the `double-words` rule bee and the `text-clarity` role-card bee, 2 bees). The queen wrote v1 from the mission's seed plus 6 rules of her own. At about 20% a question in Bangla got a grounded Bangla answer and a proposal (reports in Bangla); "Send to the swarm" made it v2, and every report made under v1 is in English and every one under v2 in Bangla. At 60% the queen steered by herself (v3: text-clarity's duplicate repeated-word reports are ignored, since the rule bee covers them). An unsure text-clarity bee handed one cell up and the queen redid it (3 reports, marked as escalated). 81 confirmed, 9 merged, 13 rejected; $0.51 against a $0.50 budget (the last verifications fell back to rules). Tests cover filters, the escalation ladder (rule, bee model, queen), a mid-run chat proposal, and the API. Limits: the queen's steering may not silence high or critical reports; her rules are clipped to the broadcast's limits; chat has no login yet, like approvals.
 
-**Done when:** a scan of a real site you own produces findings with no obvious false alarms.
-*(Met 2026-12-07 on portal.stage.equidesk.io: 7 findings, all checked against the live server, no false alarms. JavaScript-built sites are now rendered in a browser while crawling; a rendered rescan reached /login too and confirmed 16 findings, none rejected.)*
+### Phase 2: Mission 1, website health and SEO
+- [x] Polite crawler (sitemap, robots.txt, rate limit, page cap) *(robots.txt, rate limit, page cap, JavaScript rendering; sitemap not read yet)*
+- [ ] Rule bees and AI bees *(rule bees: links, Lighthouse, axe, SEO tags; AI bees for title match, thin content, alt text not yet)*
+- [x] Queen grouping, ranking and report; fix packs *(meta descriptions ready to paste; other fix packs later)*
 
-### Phase 3: Hive map UI
-- [x] React app with live updates (SSE)
-- [x] Hive map (Canvas 2D), log, metric cards, finding cards
-- [x] Run history
+**Done when:** a scan of a real 50-page site gives grouped, ranked findings with no obvious false alarms.
 
-**Done when:** you can watch a run live and open any finding.
-*(Met 2026-12-07: a website-health run on portal.stage.equidesk.io was watched live from start to finish (bees moving across the map, cells turning red with counts, log and metrics updating), then each cell opened to its findings with evidence and the queen's reason, and the fix list links back to the cells. Events travel through Postgres NOTIFY; log lines are stored, so a page opened mid-run or later still shows the whole story.)*
+### Phase 3: Hive map and queen chat
+- [x] Live hive map (pages as cells), log, score
+- [x] Findings with fix packs
+- [x] Queen chat (English and Bangla) *(per run, about any cell; may propose a broadcast change)*
 
-### Phase 4: Healing and policy
-- [x] Bandage and fix flow, with proof and re-check
-- [x] Policy engine (automatic vs approval, per fix type)
-- [x] Approval UI ("Approve fix", "Approve all")
-- [x] Report export (HTML or PDF)
+**Done when:** you can watch a scan live and ask the queen about any finding.
 
-**Done when:** a finding moves from found → fix ready → approved → healed, confirmed by a re-check.
-*(Met 2026-12-07 on the dummy-text mission: the TODO on "pricing" was found, the queen confirmed it, a bee model prepared the rewrite (fix ready), it was approved in the web app, applied, and the todo-marker skill re-ran on the new text and no longer found it (healed, proof stored). In the same run policy healed two repeated words on its own, a bandage hid the empty "careers" section until text was written and approved, then came off. On the staging website a re-check after "I applied it" loaded the page again and, since nothing had changed, honestly reported "not healed". Report export is a printable HTML page; PDF is the browser's "Save as PDF".)*
+**Met (7 December 2026):** the run view has a queen panel (current broadcast, version history) and a chat. Selecting a cell lets you ask about it; she answers in the language you wrote in, from the run's counts, reports, broadcast, log and the cell, and her proposals carry a "Send to the swarm" button. Cells show which broadcast version each report was made under and how escalations were decided.
 
-### Phase 5: Mission 2 (catalog cleanup) and queen-written missions
-- [ ] Connectors: Google Sheets, WooCommerce/Shopify
-- [ ] Catalog skills; rewrites with approval
-- [ ] Queen drafts mission YAML from a plain-language goal
+### Phase 4: Mission 2, image to website v1
+- [ ] Queen image reading: layout map, tokens, content
+- [ ] Builder bees per section; assembler
+- [ ] Render, diff and fix loop
+- [ ] Health and SEO check on the result; export as zip
 
-**Done when:** a user describes a goal in plain language and gets a working mission.
+**Done when:** three test images (simple landing pages) each produce a page that reaches the match target and passes its own health check.
 
-### Phase 6: Mission 3, code security
-- [ ] GitHub App (read repo, open pull requests)
-- [ ] Docker sandbox for customer code
-- [ ] Skills: Semgrep, gitleaks, OSV-Scanner, plus AI bees for access-control logic
-- [ ] Fix pull requests with proof tests
+### Phase 5: Image to website v2 and polish
+- [ ] Mobile layout from a desktop image
+- [ ] Multi-page sites from several images
+- [ ] Instructions in plain language ("make it Bangla", "add a contact form")
+- [ ] Better report exports
 
-**Done when:** on a sample repo with planted issues, it finds them and opens pull requests that pass tests.
+### Phase 6: Mission 3, 3D modeling v1 (parametric)
+- [ ] Queen object analysis: parts, dimensions, broadcast
+- [ ] Part builder bees (CadQuery or OpenSCAD) and assembler
+- [ ] Headless multi-angle rendering (Blender) and per-view diff
+- [ ] Check bees: watertight shape, wall thickness, polygon count, scale
+- [ ] three.js viewer with parameter editing; export STL and GLB
 
-### Phase 7: Productise
-- [ ] Accounts and teams
-- [ ] Ownership verification (domains, repos, stores)
-- [ ] Billing (local and international) and usage limits per plan
-- [ ] Onboarding and one landing page per mission
+**Done when:** five test objects (for example a mug, a table, a chair, a box with lid and a phone stand) each produce a model that matches its reference views and passes the printability check.
 
-**Done when:** an outside customer can sign up, connect a source, run a mission and pay.
+### Phase 7: 3D modeling v2 (reconstruction)
+- [ ] Multi-photo reconstruction (photogrammetry or Gaussian splatting) as bee skills
+- [ ] Image-to-3D AI model integration as a bee skill
+- [ ] Mesh cleanup and texture bees
+- [ ] AR export (USDZ) and web embed
+
+**Done when:** a product photographed from several angles becomes a textured model that works in a web AR view.
 
 ### Later
-- Files to R2/S3; NATS for multi-machine bees
-- WebGPU hive map for very large runs
-- Data explorer, solver and simulator modes
-- Learned bee brains trained in simulation
-- Physical swarms (smart devices first, custom hardware later)
+- CMS plugins (WordPress first): fixes applied directly, with revisions and undo
+- Other missions: catalog cleanup, code security, data quality, synthetic visitors, customer voice
+- Accounts, billing, ownership verification at scale
+- Learned bee brains; WebGPU swarm visuals
+- Physical swarms
 
 ---
 
-## 12. Go-to-market
-
-- **Lead with one or two missions**, not "it does everything". Website health and catalog cleanup first.
-- **First customers:** existing website clients and merchants. Offer "your site checks and repairs itself" as a monthly add-on.
-- **The live hive map is the demo and the report.** Non-technical buyers understand red turning green.
-- **Pricing:** open decision; base it on measured cost per run.
-
----
-
-## 13. Risks and mitigations
+## 15. Risks and mitigations
 
 | Risk | Mitigation |
 |---|---|
-| False alarms | Queen verification, rules first, a "mark as false alarm" feedback loop |
-| Bad fixes | Proof tests, human approval, automatic only for proven-safe fix types, easy rollback |
-| AI cost | Rules first, cheap bees, prompt caching, batch processing, cost limits per run |
-| Customer code and data security | Sandbox, no secrets inside containers, disk encryption, delete snapshots after runs |
-| Scanning something the customer doesn't own | Ownership verification, rate limits, polite crawling |
-| Scope creep ("does everything") | Engine general, launch with one or two missions |
+| False alarms | Rule tools first, queen verification, re-broadcasts, "mark as false alarm" feedback |
+| Bees going off-track | Tight role cards, local view only, structured outputs, escalation instead of guessing |
+| AI cost | Rules first, cheap bees, prompt caching, batch, per-run cost limits |
+| Crawling harms or annoys sites | robots.txt, rate limits, page caps, clear user agent |
+| Image to website quality on complex designs | Section-by-section loop, round limits, honest match scores, start with simple landing pages |
+| Fonts and images inside the design | Closest available fonts; crop, placeholder or generate images; flag in the report |
+| Copying other people's sites | Users confirm they own or have rights to the design; refuse clones of other brands' login or payment pages |
+| 3D from too little input | Ask for more angles; mark guessed areas; match score per view |
+| 3D jobs are heavy to compute | Separate GPU worker; queue limits per plan |
+| Copying protected 3D designs | Users confirm they own or have rights to the object's design |
 | Local storage is a single point of failure | Nightly backups; move to cloud storage when multi-machine |
 
 ---
 
-## 14. Open decisions
+## 16. Open decisions
 
-- [ ] Product name
-- [ ] First mission: website health or catalog cleanup
-- [ ] Which models for the queen and the bees
-- [ ] Pricing model
-- [ ] Payment providers (confirm Stripe availability; SSLCommerz/bKash locally; Paddle/Lemon Squeezy internationally)
-- [ ] Hosting once the project moves off a single local machine
+- [ ] Product name (shortlist: Zumbelo, Hexilo, Moumix)
+- [ ] AI provider(s) for the queen (vision needed) and the bees
+- [ ] HTML output style for image to website: plain CSS or Tailwind
+- [ ] Page cap and pricing per scan
+- [ ] Bangla in the first release or the second
+- [ ] 3D: CadQuery (Python) or OpenSCAD for model-as-code
+- [ ] 3D: which reconstruction tools to integrate in v2
 
 ---
 
-## 15. Not doing now
+## 17. Not doing now
 
+- CMS plugins (moved to later)
 - Microservices, Kafka, Kubernetes
 - Heavy agent frameworks
-- Training learned bee brains
-- Million-bee WebGPU visuals
+- Training learned brains
 - Physical hardware
 
 ---
 
-## 16. Prototypes so far (simulated, built in chat)
+## 18. Prototypes so far (simulated, built in chat)
 
-1. **Swarm image formation:** 16,000 units assemble a website mockup, text or an uploaded image, and repair themselves when disturbed.
-2. **Pixel-perfect swarm:** one unit per pixel (230,400 units); a live counter verifies an exact match with the target.
-3. **Queen broadcast with local-brain bees:** no bee is told its spot; bees follow a demand signal, claim free cells, and react to broadcast commands (wave, pulse the button).
-4. **Self-healing code hive map:** scout bees scan a sample codebase, the queen confirms or rejects findings, bandages go on, fixer bees prepare fixes, and approval heals them.
+1. **Swarm image formation:** units assemble a website mockup, text or an uploaded image and repair themselves.
+2. **Pixel-perfect swarm:** one unit per pixel, verified exact match. The same idea becomes the render-and-diff loop in Mission 2.
+3. **Queen broadcast with local-brain bees:** bees follow a demand signal and broadcast commands without being given exact spots. This is the model for the swarm core.
+4. **Self-healing code hive map:** scout bees, queen verification, bandages, fixer bees, approval.
+5. **Live website swarm:** bees scan a page for SEO, speed, accessibility and link issues; the queen explains and fixes with undo.

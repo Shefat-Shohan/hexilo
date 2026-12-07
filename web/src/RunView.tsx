@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type Finding, type Fix, type LogLine, type Report, SEVERITY_RANK } from "./api";
+import { api, type Escalation, type Finding, type Fix, type LogLine, type Report, SEVERITY_RANK } from "./api";
 import FixBlock from "./FixBlock";
 import { duration, STATE_LABEL, usd } from "./format";
 import HiveMap, { Legend, STATE_COLOR } from "./HiveMap";
+import QueenPanel from "./QueenPanel";
+import SitePanel, { isImageRun, SectionDetail } from "./SitePanel";
 import { FindingCard, FixCard, Metric, Panel, RunStateBadge } from "./ui";
 import { useRunStream } from "./useRunStream";
 
@@ -103,6 +105,16 @@ export default function RunView({ runId }: { runId: number }) {
         </div>
       </div>
 
+      {isImageRun(cells) && <SitePanel runId={runId} state={run.state} cells={cells} onSelect={setSelected} />}
+
+      <QueenPanel
+        runId={runId}
+        state={run.state}
+        brainTick={live.brainTick}
+        chatTick={live.chatTick}
+        focus={selectedCell ? { id: selectedCell.id, key: selectedCell.key } : undefined}
+      />
+
       {report && report.fix_list.length > 0 && <HealingPanel runId={runId} report={report} fixTick={live.fixTick} />}
 
       {report && report.fix_list.length > 0 && (
@@ -140,14 +152,15 @@ function CellPanel({
 }) {
   const [findings, setFindings] = useState<Finding[] | null>(null);
   const [fixes, setFixes] = useState<Fix[]>([]);
+  const [escalations, setEscalations] = useState<Escalation[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   // Reload whenever the cell's state, counts or fixes change.
   const version = `${cell.state}:${cell.suspected}:${cell.confirmed}:${cell.rejected}:${cell.merged}:${fixVersion}:${reload}`;
   useEffect(() => {
     let cancelled = false;
-    Promise.all([api.cellFindings(runId, cell.id), api.fixes(runId, cell.id)])
-      .then(([f, x]) => !cancelled && (setFindings(f), setFixes(x), setErr(null)))
+    Promise.all([api.cellFindings(runId, cell.id), api.fixes(runId, cell.id), api.escalations(runId, cell.id).catch(() => [])])
+      .then(([f, x, e]) => !cancelled && (setFindings(f), setFixes(x), setEscalations(e), setErr(null)))
       .catch((e) => !cancelled && setErr(String(e.message ?? e)));
     return () => {
       cancelled = true;
@@ -158,6 +171,9 @@ function CellPanel({
     for (const x of fixes) m.set(x.finding_id, [...(m.get(x.finding_id) ?? []), x]);
     return m;
   }, [fixes]);
+
+  const escalationOf = useMemo(() => new Map(escalations.filter((e) => e.finding_id).map((e) => [e.finding_id!, e] as const)), [escalations]);
+  const loose = escalations.filter((e) => !e.finding_id);
 
   const sorted = useMemo(() => {
     const order = { confirmed: 0, suspected: 1, merged: 2, rejected: 3 };
@@ -188,6 +204,7 @@ function CellPanel({
           cell.key
         )}
       </div>
+      {cell.round !== undefined && cell.round !== null && <SectionDetail runId={runId} cellId={cell.id} version={version} />}
       {cell.error && <p className="mb-3 rounded bg-fuchsia-950/40 px-2 py-1 text-xs text-fuchsia-200">{cell.error}</p>}
       {err && <p className="text-sm text-red-300">{err}</p>}
       {!findings && !err && <p className="text-sm text-zinc-500">Loading…</p>}
@@ -197,13 +214,46 @@ function CellPanel({
       <div className="flex max-h-[520px] flex-col gap-2.5 overflow-y-auto pr-1">
         {sorted.map((f) => (
           <FindingCard key={f.id} f={f}>
+            {escalationOf.has(f.id) && <EscalationNote e={escalationOf.get(f.id)!} />}
             {(fixesOf.get(f.id) ?? []).map((x) => (
               <FixBlock key={`${x.id}:${x.state}:${x.after.length}`} fix={x} onChanged={() => setReload((n) => n + 1)} />
             ))}
           </FindingCard>
         ))}
+        {loose.length > 0 && (
+          <div className="mt-1 space-y-2">
+            <div className="text-[11px] uppercase tracking-wide text-zinc-500">Handed up, not reported</div>
+            {loose.map((e) => (
+              <div key={e.id} className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 opacity-80">
+                {e.finding && <h3 className="text-sm text-zinc-300">{e.finding.title}</h3>}
+                <EscalationNote e={e} />
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </Panel>
+  );
+}
+
+const ESC_STATE: Record<Escalation["state"], string> = {
+  reported: "text-orange-300",
+  dismissed: "text-zinc-400",
+  unresolved: "text-amber-300",
+};
+
+// How a report went up the ladder: rule tool -> bee model -> queen.
+function EscalationNote({ e }: { e: Escalation }) {
+  const from = e.from_brain === "rule" ? `The ${e.skill} rule` : `The ${e.skill} bee`;
+  return (
+    <p className="mt-2 border-t border-zinc-800 pt-2 text-xs leading-relaxed text-zinc-400">
+      <span className="text-zinc-500">Not sure: </span>
+      {from} handed it up ({e.reason}).{" "}
+      <span className={ESC_STATE[e.state]}>{e.state}</span>
+      <span className="text-zinc-500"> by {e.decided_by}</span>
+      {e.decision_reason && <>: {e.decision_reason}</>}
+      <span className="ml-1 text-zinc-600">(broadcast v{e.broadcast_version})</span>
+    </p>
   );
 }
 

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ember & Bean</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "DejaVu Sans", sans-serif; color: #2b1d14; background: #fbf6ee; }
+  .wrap { width: 1120px; margin: 0 auto; }
+  nav { display: flex; align-items: center; justify-content: space-between; height: 76px; }
+  .logo { font-family: "DejaVu Serif", serif; font-size: 26px; font-weight: bold; color: #6b3a1e; }
+  nav ul { display: flex; gap: 36px; list-style: none; font-size: 16px; }
+  nav .cta { background: #6b3a1e; color: #fff; padding: 10px 20px; border-radius: 999px; font-size: 15px; }
+  .hero { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: center; padding: 56px 0 80px; }
+  .hero h1 { font-family: "DejaVu Serif", serif; font-size: 54px; line-height: 1.1; color: #2b1d14; }
+  .hero p { margin: 22px 0 32px; font-size: 19px; line-height: 1.6; color: #5c4636; }
+  .btn { display: inline-block; background: #c8602b; color: #fff; padding: 15px 30px; border-radius: 10px; font-weight: bold; font-size: 17px; }
+  .btn.ghost { background: transparent; color: #6b3a1e; border: 2px solid #6b3a1e; margin-left: 12px; }
+  .photo { height: 420px; border-radius: 24px; background: radial-gradient(circle at 50% 45%, #f3d9b1 0 22%, #8a4b24 23% 30%, #3d2213 31% 60%, #d9a066 61%); }
+  .band { background: #6b3a1e; color: #fbf6ee; padding: 64px 0; }
+  .band h2 { font-family: "DejaVu Serif", serif; font-size: 36px; text-align: center; margin-bottom: 40px; }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; }
+  .card { background: #fbf6ee; color: #2b1d14; border-radius: 16px; padding: 28px; }
+  .card .dot { width: 52px; height: 52px; border-radius: 50%; background: #c8602b; margin-bottom: 18px; }
+  .card h3 { font-size: 21px; margin-bottom: 10px; }
+  .card p { font-size: 16px; line-height: 1.55; color: #5c4636; }
+  .menu { padding: 72px 0; }
+  .menu h2 { font-family: "DejaVu Serif", serif; font-size: 36px; margin-bottom: 28px; }
+  .row { display: flex; justify-content: space-between; border-bottom: 1px dashed #c9b59f; padding: 16px 0; font-size: 18px; }
+  .row span:last-child { font-weight: bold; color: #c8602b; }
+  footer { background: #2b1d14; color: #d9c7b3; padding: 36px 0; font-size: 15px; }
+  footer .wrap { display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <nav>
+      <div class="logo">Ember &amp; Bean</div>
+      <ul><li>Menu</li><li>Our beans</li><li>Visit</li><li>About</li></ul>
+      <span class="cta">Order ahead</span>
+    </nav>
+    <section class="hero">
+      <div>
+        <h1>Small-batch coffee, roasted every morning.</h1>
+        <p>Single-origin beans from farms we visit ourselves, roasted in our shop on Lake Road and poured by people who love it.</p>
+        <span class="btn">Order now</span><span class="btn ghost">See the menu</span>
+      </div>
+      <div class="photo"></div>
+    </section>
+  </div>
+  <section class="band">
+    <div class="wrap">
+      <h2>Why people come back</h2>
+      <div class="cards">
+        <div class="card"><div class="dot"></div><h3>Roasted today</h3><p>Every bag is roasted the morning you buy it, never older than a week.</p></div>
+        <div class="card"><div class="dot"></div><h3>Fair to farmers</h3><p>We pay above fair-trade prices and name every farm on the bag.</p></div>
+        <div class="card"><div class="dot"></div><h3>Quiet corner</h3><p>Big tables, good light and fast Wi-Fi for a slow afternoon.</p></div>
+      </div>
+    </div>
+  </section>
+  <section class="menu">
+    <div class="wrap">
+      <h2>Today's favourites</h2>
+      <div class="row"><span>Flat white</span><span>$4.20</span></div>
+      <div class="row"><span>Ethiopian pour-over</span><span>$5.00</span></div>
+      <div class="row"><span>Cardamom bun</span><span>$3.50</span></div>
+      <div class="row"><span>Cold brew, 12 oz</span><span>$4.80</span></div>
+    </div>
+  </section>
+  <footer><div class="wrap"><span>Ember &amp; Bean · 14 Lake Road</span><span>Open daily 7:00 to 18:00</span></div></footer>
+</body>
+</html>

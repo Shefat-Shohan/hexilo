@@ -74,12 +74,17 @@ func (d *DockerRunner) ensure(ctx context.Context, label, image, buildDir string
 	}
 	if err := exec.CommandContext(ctx, d.bin(), "image", "inspect", image).Run(); err != nil {
 		if buildDir == "" {
-			return fmt.Errorf("skill %s: image %s not found and no build folder declared", label, image)
-		}
-		slog.Info("building skill image", "skill", label, "image", image, "dir", buildDir)
-		out, err := exec.CommandContext(ctx, d.bin(), "build", "-q", "-t", image, buildDir).CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("skill %s: build image: %v: %s", label, err, tail(out))
+			// No Dockerfile: a published image (e.g. a repo's test image).
+			slog.Info("pulling image", "for", label, "image", image)
+			if out, err := exec.CommandContext(ctx, d.bin(), "pull", "-q", image).CombinedOutput(); err != nil {
+				return fmt.Errorf("%s: image %s not found and could not be pulled: %v: %s", label, image, err, tail(out))
+			}
+		} else {
+			slog.Info("building skill image", "skill", label, "image", image, "dir", buildDir)
+			out, err := exec.CommandContext(ctx, d.bin(), "build", "-q", "-t", image, buildDir).CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("skill %s: build image: %v: %s", label, err, tail(out))
+			}
 		}
 	}
 	if d.ready == nil {

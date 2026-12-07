@@ -44,3 +44,36 @@ export function clip(s, n = 300) {
   s = String(s ?? '').replace(/\s+/g, ' ').trim();
   return s.length > n ? s.slice(0, n) + '…' : s;
 }
+
+// ---------- axe-core results as findings (axe.mjs, shot.mjs) ----------
+
+const AXE_SEVERITY = { critical: 'high', serious: 'medium', moderate: 'low', minor: 'info' };
+
+// Rules with known edge cases get a little less confidence, so the queen looks closer.
+const SOFTER = new Set(['color-contrast', 'region', 'landmark-one-main']);
+
+export function axeFindings(results) {
+  return results.violations.map((v) => {
+    const nodes = v.nodes ?? [];
+    // axe's own message per element carries the measurements (e.g. contrast
+    // ratio and colours), so the queen can check the claim.
+    const evidence = nodes.slice(0, 5).map((n) => {
+      const why = [...(n.any ?? []), ...(n.all ?? []), ...(n.none ?? [])].map((c) => c.message).filter(Boolean)[0];
+      return `${clip((n.target ?? []).join(' '), 100)}: ${clip(n.html, 140)}${why ? ` (${clip(why, 220)})` : ''}`;
+    });
+    if (nodes.length > 5) evidence.push(`…and ${nodes.length - 5} more elements`);
+    const wcag = (v.tags ?? []).filter((t) => /^wcag\d/.test(t)).join(', ');
+    return {
+      severity: AXE_SEVERITY[v.impact] ?? 'low',
+      title: v.help,
+      evidence,
+      suggested_fix: clip(`${v.description}. ${nodes[0]?.failureSummary ?? ''} More: ${v.helpUrl}${wcag ? ` (${wcag})` : ''}`, 1000),
+      confidence: SOFTER.has(v.id) ? 0.75 : 0.9,
+    };
+  });
+}
+
+export const AXE_RUN_OPTIONS = {
+  runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] },
+  resultTypes: ['violations'],
+};

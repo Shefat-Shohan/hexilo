@@ -17,7 +17,9 @@ import (
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+
 	"gopkg.in/yaml.v3"
+	"hexilo/engine/broadcast"
 )
 
 //go:embed schema.json
@@ -42,7 +44,9 @@ type Mission struct {
 	Budget      Budget   `json:"budget"`
 	Verify      Verify   `json:"verify"`
 	Heal        *Heal    `json:"heal,omitempty"`
-	Policy      *Policy  `json:"policy,omitempty"`
+	// Broadcast seeds the queen's broadcast for each run (Version unused).
+	Broadcast *broadcast.Broadcast `json:"broadcast,omitempty"`
+	Policy    *Policy              `json:"policy,omitempty"`
 
 	// Checksum of the source file, to detect changes.
 	Checksum string `json:"-"`
@@ -61,6 +65,66 @@ type Source struct {
 	CheckExternal *bool   `json:"check_external,omitempty"`
 	MaxLinkChecks int     `json:"max_link_checks,omitempty"`
 	Render        string  `json:"render,omitempty"` // auto (default) | always | never
+
+	// Repo source.
+	Path      string `json:"path,omitempty"`
+	MaxFiles  int    `json:"max_files,omitempty"`
+	Test      string `json:"test,omitempty"`
+	TestImage string `json:"test_image,omitempty"`
+
+	// Image source: a design to build a website from. Image is a path under
+	// the engine's roots, or "upload:<sha256>" for a run's uploaded image.
+	Image        string  `json:"image,omitempty"`
+	Instructions string  `json:"instructions,omitempty"`
+	MatchTarget  float64 `json:"match_target,omitempty"`
+	MaxRounds    int     `json:"max_rounds,omitempty"`
+}
+
+// Image mission defaults.
+const (
+	DefaultMatchTarget = 0.9
+	DefaultMaxRounds   = 3
+)
+
+// WithImage returns a copy of an image mission built from another design
+// (a path under the roots, or an uploaded image's "upload:" key) and, if
+// given, other instructions.
+func (m *Mission) WithImage(image, instructions string) (*Mission, error) {
+	if m.Source.Type != "image" {
+		return nil, fmt.Errorf("mission %q does not build from an image", m.Name)
+	}
+	c := *m
+	if image = strings.TrimSpace(image); image != "" {
+		if len(image) > 500 {
+			return nil, fmt.Errorf("image path must be at most 500 characters")
+		}
+		c.Source.Image = image
+	}
+	if instructions = strings.TrimSpace(instructions); instructions != "" {
+		if len([]rune(instructions)) > 1000 {
+			return nil, fmt.Errorf("instructions must be at most 1000 characters")
+		}
+		c.Source.Instructions = instructions
+	}
+	return &c, nil
+}
+
+// DefaultTestImage runs a repo's tests when the mission names none.
+const DefaultTestImage = "node:22-bookworm-slim"
+
+// WithRepo returns a copy of a repo mission aimed at another repository
+// folder. The engine checks the folder against its roots.
+func (m *Mission) WithRepo(p string) (*Mission, error) {
+	if m.Source.Type != "repo" {
+		return nil, fmt.Errorf("mission %q does not check a repository", m.Name)
+	}
+	p = strings.TrimSpace(p)
+	if p == "" || len(p) > 500 {
+		return nil, fmt.Errorf("repo path must be 1-500 characters")
+	}
+	c := *m
+	c.Source.Path = p
+	return &c, nil
 }
 
 // WithURL returns a copy of a website mission aimed at another start URL.
@@ -169,6 +233,17 @@ func applyDefaults(m *Mission) {
 	if m.Verify.Mode == "" {
 		m.Verify.Mode = DefaultVerifyMode
 	}
+	if m.Source.Type == "image" {
+		if m.Source.MatchTarget == 0 {
+			m.Source.MatchTarget = DefaultMatchTarget
+		}
+		if m.Source.MaxRounds == 0 {
+			m.Source.MaxRounds = DefaultMaxRounds
+		}
+	}
+	if m.Source.Type == "repo" && m.Source.TestImage == "" {
+		m.Source.TestImage = DefaultTestImage
+	}
 	for i := range m.Source.Cells {
 		if m.Source.Cells[i].Key == "" {
 			m.Source.Cells[i].Key = fmt.Sprintf("cell-%d", i+1)
@@ -195,14 +270,23 @@ func checkSemantics(m *Mission, skills SkillLookup) error {
 			}
 		}
 	}
+	// An image mission's cells are sections being built; its skills check
+	// the finished page.
+	checked := m.Cell
+	if m.Source.Type == "image" {
+		checked = "page"
+		if m.Cell != "section" {
+			errs = append(errs, fmt.Errorf("cell: an image mission builds sections (cell: section), not %q", m.Cell))
+		}
+	}
 	if skills != nil {
 		for _, name := range m.Skills {
-			exists, supports := skills.SkillSupports(name, m.Cell)
+			exists, supports := skills.SkillSupports(name, checked)
 			switch {
 			case !exists:
 				errs = append(errs, fmt.Errorf("skills: unknown skill %q", name))
 			case !supports:
-				errs = append(errs, fmt.Errorf("skills: %q does not accept cell type %q", name, m.Cell))
+				errs = append(errs, fmt.Errorf("skills: %q does not accept cell type %q", name, checked))
 			}
 		}
 	}

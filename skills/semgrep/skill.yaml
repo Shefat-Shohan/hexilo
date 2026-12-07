@@ -1,0 +1,13 @@
+name: semgrep
+description: Code patterns that lead to injection (SQL, shell, eval), checked by Semgrep with Swarm's own rules, offline
+runner: container
+image: swarm-skill-codescan:dev
+build: ../codescan    # shared with gitleaks and osv-scanner; built if missing
+command: ["semgrep"]
+cell_types: [file]
+paths: ["*.js", "*.mjs", "*.cjs", "*.jsx", "*.ts", "*.tsx", "*.py"]
+timeout: 120s
+network: false
+memory: 1024m
+cpus: "1"
+pids: 256

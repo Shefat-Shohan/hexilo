@@ -145,3 +145,24 @@ func TestWebsiteSourceAndWithURL(t *testing.T) {
 		t.Fatal("WithURL on list mission accepted")
 	}
 }
+
+func TestRepoSourceAndWithRepo(t *testing.T) {
+	src := "mission: code\nsource:\n  type: repo\n  path: vulnerable-api\n  test: npm test\ncell: text\nskills: [double-words]\n"
+	m, err := Parse([]byte(src), skills)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Source.Path != "vulnerable-api" || m.Source.Test != "npm test" || m.Source.TestImage != DefaultTestImage {
+		t.Fatalf("source: %+v", m.Source)
+	}
+	c, err := m.WithRepo(" other ")
+	if err != nil || c.Source.Path != "other" || m.Source.Path != "vulnerable-api" {
+		t.Fatalf("WithRepo: %+v %v", c, err)
+	}
+	if _, err := Parse([]byte(strings.Replace(src, "test: npm test", "url: https://x", 1)), skills); err == nil {
+		t.Fatal("website field accepted on a repo source")
+	}
+	if _, err := Parse([]byte(strings.Replace(src, "test: npm test", "test_image: \"bad image; rm\"", 1)), skills); err == nil {
+		t.Fatal("bad image accepted")
+	}
+}

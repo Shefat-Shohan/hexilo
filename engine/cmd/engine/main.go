@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"hexilo/api"
+	"hexilo/engine/aiskill"
 	"hexilo/engine/config"
 	"hexilo/engine/db"
 	"hexilo/engine/events"
@@ -65,36 +66,6 @@ func run() error {
 	}
 	slog.Info("database ready")
 
-	// Skills: builtin rules plus container skills from SWARM_SKILLS_DIR.
-	skills := skill.NewRegistry()
-	exec := &skill.Executor{}
-	if cfg.ContainerSkills {
-		docker := &skill.DockerRunner{Bin: cfg.DockerBin}
-		if err := docker.Available(ctx); err != nil {
-			slog.Warn("container skills disabled", "err", err)
-		} else {
-			exec.Docker = docker
-			if err := skills.LoadManifests(cfg.SkillsDir); err != nil {
-				return err
-			}
-		}
-	}
-	slog.Info("skills ready", "skills", skills.Names(), "containers", exec.Docker != nil)
-
-	// Missions: invalid files are reported and skipped; valid ones still load.
-	missions, err := mission.LoadDir(cfg.MissionsDir, skills)
-	if err != nil {
-		slog.Error("some missions failed to load", "err", err)
-	}
-	st := &store.Store{Pool: pool}
-	for _, m := range missions {
-		def, _ := json.Marshal(m)
-		if err := st.UpsertMission(ctx, m.Name, def, m.Checksum); err != nil {
-			return err
-		}
-	}
-	slog.Info("missions ready", "count", len(missions))
-
 	if err := llm.SetPrices(cfg.ModelPrices); err != nil {
 		return err
 	}
@@ -114,9 +85,49 @@ func run() error {
 		slog.Info("queen ready", "provider", "none", "note", "findings are verified by rules only")
 	}
 
+	// Skills: builtin rules, AI bees, plus container skills from SWARM_SKILLS_DIR.
+	skills := skill.NewRegistry()
+	aiskill.Register(skills, q.Provider)
+	// Model skills (role cards) run on the bee model, so they need no Docker.
+	exec := &skill.Executor{Model: aiskill.RoleCardRunner(q.Provider)}
+	runners := []string{skill.RunnerModel}
+	if cfg.ContainerSkills {
+		docker := &skill.DockerRunner{Bin: cfg.DockerBin}
+		if err := docker.Available(ctx); err != nil {
+			slog.Warn("container skills disabled", "err", err)
+		} else {
+			exec.Docker = docker
+			runners = nil // every kind
+		}
+	}
+	if err := skills.LoadManifestsOf(cfg.SkillsDir, runners...); err != nil {
+		return err
+	}
+	slog.Info("skills ready", "skills", skills.Names(), "containers", exec.Docker != nil)
+
+	// Missions: invalid files are reported and skipped; valid ones still load.
+	missions, err := mission.LoadDir(cfg.MissionsDir, skills)
+	if err != nil {
+		slog.Error("some missions failed to load", "err", err)
+	}
+	st := &store.Store{Pool: pool}
+	for _, m := range missions {
+		def, _ := json.Marshal(m)
+		if err := st.UpsertMission(ctx, m.Name, def, m.Checksum); err != nil {
+			return err
+		}
+	}
+	slog.Info("missions ready", "count", len(missions))
+
 	engine := &swarm.Engine{Store: st, Files: files, Skills: skills, Exec: exec, Queen: q, Missions: missions,
 		AllowedHosts: cfg.AllowedHosts, CrawlAllowPrivate: cfg.CrawlAllowPrivate,
-		Writer: &heal.Writer{Provider: q.Provider}}
+		Writer:    &heal.Writer{Provider: q.Provider},
+		RepoRoots: cfg.RepoRoots, WorkDir: filepath.Join(cfg.DataDir, "work")}
+	if exec.Docker != nil {
+		engine.Sandbox = &swarm.Sandbox{Docker: exec.Docker}
+	} else {
+		slog.Info("code fixes cannot be proven: the test sandbox needs Docker")
+	}
 	for _, m := range missions {
 		if m.Policy == nil {
 			continue
@@ -130,6 +141,9 @@ func run() error {
 	if exec.Docker != nil {
 		// JavaScript-built sites are rendered with the browser skills' image.
 		engine.Renderer = &swarm.BrowserRenderer{Docker: exec.Docker, Image: "swarm-skill-browser:dev",
+			BuildDir: filepath.Join(cfg.SkillsDir, "browser")}
+		// Image missions render the pages they build with the same image.
+		engine.Shooter = &swarm.Shooter{Docker: exec.Docker, Image: "swarm-skill-browser:dev",
 			BuildDir: filepath.Join(cfg.SkillsDir, "browser")}
 	} else {
 		slog.Info("browser rendering disabled: needs container skills")
@@ -154,8 +168,9 @@ func run() error {
 	}
 
 	srv := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           (&api.Server{Version: version, DB: pool, Started: time.Now(), Swarm: engine, Runs: st, Events: hub, Heal: engine}).Handler(),
+		Addr: cfg.HTTPAddr,
+		Handler: (&api.Server{Version: version, DB: pool, Started: time.Now(), Swarm: engine, Runs: st, Events: hub, Heal: engine,
+			Brain: engine, Board: st, Files: files}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errCh := make(chan error, 1)

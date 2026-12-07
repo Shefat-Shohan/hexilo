@@ -16,7 +16,6 @@ import (
 	"hexilo/engine/events"
 	"hexilo/engine/llm"
 	"hexilo/engine/queen"
-	"hexilo/engine/skill"
 )
 
 // ErrNotFound is returned when a row does not exist.
@@ -110,6 +109,8 @@ type Finding struct {
 	VerdictReason *string    `json:"verdict_reason,omitempty"`
 	VerifiedBy    *string    `json:"verified_by,omitempty"`
 	VerifiedAt    *time.Time `json:"verified_at,omitempty"`
+	// BroadcastVersion is the queen's broadcast the bee worked under.
+	BroadcastVersion int `json:"broadcast_version"`
 }
 
 type SkillRun struct {
@@ -344,7 +345,8 @@ func (s *Store) ResetStaleClaims(ctx context.Context, runID int64, olderThan tim
 
 // CompleteCell stores a bee's results for one cell in a single transaction.
 // It only applies if the bee still holds the claim.
-func (s *Store) CompleteCell(ctx context.Context, cell *Cell, bee, state, errText string, findings []skill.Finding, runs []SkillRun) error {
+func (s *Store) CompleteCell(ctx context.Context, cell *Cell, bee, state, errText string, version int,
+	reports []Report, dismissed []Escalation, runs []SkillRun) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE cells SET state = $3, error = NULLIF($4, ''), claimed_by = NULL, updated_at = now()
 			WHERE id = $1 AND state = 'scanning' AND claimed_by = $2`, cell.ID, bee, state, errText)
@@ -354,12 +356,35 @@ func (s *Store) CompleteCell(ctx context.Context, cell *Cell, bee, state, errTex
 		if tag.RowsAffected() == 0 {
 			return fmt.Errorf("store: cell %d no longer claimed by %s", cell.ID, bee)
 		}
-		batch := &pgx.Batch{}
-		for _, f := range findings {
-			batch.Queue(`INSERT INTO findings (run_id, cell_id, skill, severity, title, evidence, suggested_fix, confidence)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-				cell.RunID, cell.ID, f.Skill, f.Severity, f.Title, f.Evidence, f.SuggestedFix, f.Confidence)
+		suspected := 0
+		for _, r := range reports {
+			f := r.Finding
+			st, reason, by := "suspected", "", ""
+			if r.Dropped != "" {
+				st, reason, by = "rejected", r.Dropped, fmt.Sprintf("broadcast v%d", version)
+			} else {
+				suspected++
+			}
+			var id int64
+			if err := tx.QueryRow(ctx, `INSERT INTO findings (run_id, cell_id, skill, severity, title, evidence, suggested_fix, confidence,
+					state, verdict_reason, verified_by, verified_at, broadcast_version)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), NULLIF($11, ''), CASE WHEN $11 = '' THEN NULL ELSE now() END, $12)
+				RETURNING id`,
+				cell.RunID, cell.ID, f.Skill, f.Severity, f.Title, f.Evidence, f.SuggestedFix, f.Confidence, st, reason, by, version).Scan(&id); err != nil {
+				return err
+			}
+			if r.Escalation != nil {
+				if err := insertEscalation(ctx, tx, cell, version, *r.Escalation, &id); err != nil {
+					return err
+				}
+			}
 		}
+		for _, e := range dismissed {
+			if err := insertEscalation(ctx, tx, cell, version, e, nil); err != nil {
+				return err
+			}
+		}
+		batch := &pgx.Batch{}
 		for _, r := range runs {
 			batch.Queue(`INSERT INTO skill_runs (run_id, cell_id, skill, bee, status, duration_ms, findings_count, error)
 				VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))`,
@@ -369,7 +394,7 @@ func (s *Store) CompleteCell(ctx context.Context, cell *Cell, bee, state, errTex
 			return err
 		}
 		return events.Publish(ctx, tx, cell.RunID, events.TypeCell, map[string]any{
-			"id": cell.ID, "state": state, "bee": nil, "suspected": len(findings), "error": nullIfEmpty(errText)})
+			"id": cell.ID, "state": state, "bee": nil, "suspected": suspected, "error": nullIfEmpty(errText)})
 	})
 }
 
@@ -406,7 +431,7 @@ func (s *Store) ListCells(ctx context.Context, runID int64) ([]Cell, error) {
 // ---------- findings and verification ----------
 
 const findingCols = `f.id, f.run_id, f.cell_id, c.key, f.skill, f.severity, f.title, f.evidence, f.suggested_fix,
-	f.confidence, f.state, f.merged_into, f.verdict_reason, f.verified_by, f.verified_at`
+	f.confidence, f.state, f.merged_into, f.verdict_reason, f.verified_by, f.verified_at, f.broadcast_version`
 
 func scanFindings(rows pgx.Rows) ([]Finding, error) {
 	defer rows.Close()
@@ -414,7 +439,7 @@ func scanFindings(rows pgx.Rows) ([]Finding, error) {
 	for rows.Next() {
 		var f Finding
 		if err := rows.Scan(&f.ID, &f.RunID, &f.CellID, &f.CellKey, &f.Skill, &f.Severity, &f.Title, &f.Evidence,
-			&f.SuggestedFix, &f.Confidence, &f.State, &f.MergedInto, &f.VerdictReason, &f.VerifiedBy, &f.VerifiedAt); err != nil {
+			&f.SuggestedFix, &f.Confidence, &f.State, &f.MergedInto, &f.VerdictReason, &f.VerifiedBy, &f.VerifiedAt, &f.BroadcastVersion); err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -562,6 +587,9 @@ type Summary struct {
 	LLMCostUSD     float64        `json:"llm_cost_usd"`
 	ConfirmedBySev map[string]int `json:"confirmed_by_severity"`
 	Fixes          map[string]int `json:"fixes"` // fixes (not bandages) by state
+	// The queen's broadcast version, and escalations by state.
+	BroadcastVersion int            `json:"broadcast_version"`
+	Escalations      map[string]int `json:"escalations"`
 }
 
 // RunSummary returns counts, compute time and token spend for a run.
@@ -572,6 +600,12 @@ func (s *Store) RunSummary(ctx context.Context, runID int64) (*Summary, error) {
 		return nil, err
 	}
 	if sum.Findings, err = countBy(ctx, s.Pool, `SELECT state, count(*) FROM findings WHERE run_id = $1 GROUP BY state`, runID); err != nil {
+		return nil, err
+	}
+	if sum.Escalations, err = s.EscalationCounts(ctx, runID); err != nil {
+		return nil, err
+	}
+	if sum.BroadcastVersion, err = s.BroadcastVersion(ctx, runID); err != nil {
 		return nil, err
 	}
 	if sum.Fixes, err = s.FixCounts(ctx, runID); err != nil {

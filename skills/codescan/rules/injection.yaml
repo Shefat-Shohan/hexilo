@@ -1,0 +1,83 @@
+# Swarm's own Semgrep rules: run offline, no registry login.
+rules:
+  - id: sql-built-from-strings
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      The SQL text is joined together with values. Whoever controls a value can change the query
+      (SQL injection). Use placeholders (?) and pass the values separately.
+    metadata:
+      title: SQL query built by joining strings (SQL injection)
+      cwe: CWE-89
+      confidence: "0.85"
+    patterns:
+      - pattern-either:
+          - pattern: $DB.$M($E + $Y, ...)
+          - pattern: $DB.$M(`...${$Y}...`, ...)
+          - patterns:
+              - pattern-inside: |
+                  $V = $E + $Y;
+                  ...
+              - pattern: $DB.$M($V, ...)
+          - patterns:
+              - pattern-inside: |
+                  $V = `...${$Y}...`;
+                  ...
+              - pattern: $DB.$M($V, ...)
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^(query|prepare|exec|execute|all|get|run|raw|unsafe|\$queryRawUnsafe|\$executeRawUnsafe)$
+      - metavariable-regex:
+          metavariable: $DB
+          regex: (?i)(db|database|conn|connection|client|pool|knex|sequelize|prisma|sql|tx|pg|mysql|sqlite)
+
+  - id: sql-built-from-strings
+    languages: [python]
+    severity: ERROR
+    message: >-
+      The SQL text is formatted together with values. Whoever controls a value can change the query
+      (SQL injection). Pass the values as parameters: cursor.execute(sql, (value,)).
+    metadata:
+      title: SQL query built by joining strings (SQL injection)
+      cwe: CWE-89
+      confidence: "0.85"
+    pattern-either:
+      - pattern: $C.execute($E + $Y, ...)
+      - pattern: $C.execute($E % $Y, ...)
+      - pattern: $C.execute(f"...", ...)
+      - pattern: $C.execute($S.format(...), ...)
+
+  - id: shell-command-built-from-strings
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A shell command is joined together with values. Whoever controls a value can run their own commands.
+      Use execFile/spawn with an argument list instead of a shell string.
+    metadata:
+      title: Shell command built by joining strings (command injection)
+      cwe: CWE-78
+      confidence: "0.8"
+    pattern-either:
+      - pattern: require("child_process").exec($E + $Y, ...)
+      - pattern: require("child_process").execSync($E + $Y, ...)
+      - pattern: $CP.exec(`...${$Y}...`, ...)
+      - pattern: $CP.execSync(`...${$Y}...`, ...)
+      - pattern: exec($E + $Y, ...)
+      - pattern: execSync($E + $Y, ...)
+
+  - id: eval-of-dynamic-code
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Code is built at run time and executed. If any part comes from a request, an attacker can run code
+      on the server. Parse the data instead (JSON.parse, a lookup table).
+    metadata:
+      title: Code executed from a string (eval)
+      cwe: CWE-95
+      confidence: "0.6"
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: new Function(..., $X)
+          - pattern: vm.runInThisContext($X, ...)
+      - pattern-not: eval("...")

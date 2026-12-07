@@ -3,12 +3,7 @@
 // decide (e.g. text over a background image) in "incomplete", which we skip.
 import puppeteer from 'puppeteer-core';
 import axe from 'axe-core';
-import { CHROME_FLAGS, CHROME_PATH, clip, main, readCell, writeFindings } from './common.mjs';
-
-const SEVERITY = { critical: 'high', serious: 'medium', moderate: 'low', minor: 'info' };
-
-// Rules with known edge cases get a little less confidence, so the queen looks closer.
-const SOFTER = new Set(['color-contrast', 'region', 'landmark-one-main']);
+import { axeFindings, CHROME_FLAGS, CHROME_PATH, main, readCell, writeFindings } from './common.mjs';
 
 main('axe', async () => {
   const { url } = readCell();
@@ -31,23 +26,6 @@ main('axe', async () => {
     await browser.close();
   }
 
-  const findings = results.violations.map((v) => {
-    const nodes = v.nodes ?? [];
-    // axe's own message per element carries the measurements (e.g. contrast
-    // ratio and colours), so the queen can check the claim.
-    const evidence = nodes.slice(0, 5).map((n) => {
-      const why = [...(n.any ?? []), ...(n.all ?? []), ...(n.none ?? [])].map((c) => c.message).filter(Boolean)[0];
-      return `${clip((n.target ?? []).join(' '), 100)}: ${clip(n.html, 140)}${why ? ` (${clip(why, 220)})` : ''}`;
-    });
-    if (nodes.length > 5) evidence.push(`…and ${nodes.length - 5} more elements`);
-    const wcag = (v.tags ?? []).filter((t) => /^wcag\d/.test(t)).join(', ');
-    return {
-      severity: SEVERITY[v.impact] ?? 'low',
-      title: v.help,
-      evidence,
-      suggested_fix: clip(`${v.description}. ${nodes[0]?.failureSummary ?? ''} More: ${v.helpUrl}${wcag ? ` (${wcag})` : ''}`, 1000),
-      confidence: SOFTER.has(v.id) ? 0.75 : 0.9,
-    };
-  });
+  const findings = axeFindings(results);
   writeFindings(findings);
 });

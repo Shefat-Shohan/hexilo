@@ -13,8 +13,8 @@
     },
     "description": { "type": "string", "maxLength": 500 },
     "source": {
-      "description": "Where the cells come from: an inline list, or a website crawl. Sheet, store and repo connectors come later.",
-      "oneOf": [{ "$ref": "#/$defs/listSource" }, { "$ref": "#/$defs/websiteSource" }]
+      "description": "Where the cells come from: an inline list, a website crawl, a git repository, or a design image to build a website from. Sheet and store connectors come later.",
+      "oneOf": [{ "$ref": "#/$defs/listSource" }, { "$ref": "#/$defs/websiteSource" }, { "$ref": "#/$defs/repoSource" }, { "$ref": "#/$defs/imageSource" }]
     },
     "cell": {
       "description": "Cell type, e.g. page, product, file, row, text",
@@ -66,6 +66,37 @@
         }
       }
     },
+    "broadcast": {
+      "description": "The start of the queen's broadcast to every bee. The queen may add to it for the run, and it can be changed while the run goes (re-broadcast).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "goal": { "type": "string", "maxLength": 600 },
+        "rules": { "type": "array", "maxItems": 20, "items": { "type": "string", "minLength": 1, "maxLength": 300 } },
+        "priorities": { "type": "array", "maxItems": 10, "items": { "type": "string", "minLength": 1 } },
+        "language": { "description": "Language of reports and chat answers", "enum": ["en", "bn"] },
+        "escalate_below": {
+          "description": "Reports with a lower confidence go to a stronger brain (bee model, then queen) instead of being reported as they are. 0 = never.",
+          "type": "number", "minimum": 0, "maximum": 1
+        },
+        "ignore": {
+          "description": "Reports the bees drop (kept as rejected, with the reason)",
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "skill": { "type": "string" },
+              "title_contains": { "type": "string" },
+              "below_severity": { "enum": ["info", "low", "medium", "high", "critical"] },
+              "reason": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
     "heal": {
       "description": "What healing does, in words (the actions themselves come from the skills; see policy)",
       "type": "object",
@@ -86,6 +117,46 @@
     }
   },
   "$defs": {
+    "imageSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "image" },
+        "image": {
+          "description": "Design image (PNG or JPEG), relative to one of SWARM_REPO_ROOTS. Optional here; a run can upload one instead.",
+          "type": "string",
+          "maxLength": 500
+        },
+        "instructions": { "description": "What the page is for, in plain words, e.g. \"a coffee shop; the button says Order now\"", "type": "string", "maxLength": 1000 },
+        "match_target": { "description": "Visual match each section must reach, 0.5 to 1 (default 0.9)", "type": "number", "minimum": 0.5, "maximum": 1 },
+        "max_rounds": { "description": "Build-render-compare rounds before a section is left as it is (default 3)", "type": "integer", "minimum": 1, "maximum": 6 }
+      }
+    },
+    "repoSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "repo" },
+        "path": {
+          "description": "Repository folder, relative to one of SWARM_REPO_ROOTS. Optional here; a run can supply it.",
+          "type": "string",
+          "maxLength": 500
+        },
+        "max_files": { "description": "Most files to check, riskiest first (default 2000)", "type": "integer", "minimum": 1, "maximum": 20000 },
+        "test": {
+          "description": "Command that runs the repo's tests in the sandbox, e.g. \"npm test\". Without it, code fixes cannot be proven and are offered as suggestions only.",
+          "type": "string",
+          "maxLength": 500
+        },
+        "test_image": {
+          "description": "Container image the tests run in (default node:22-bookworm-slim)",
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._/:@-]{0,200}$"
+        }
+      }
+    },
     "websiteSource": {
       "type": "object",
       "additionalProperties": false,

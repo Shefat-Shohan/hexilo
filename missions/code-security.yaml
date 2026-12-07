@@ -1,0 +1,27 @@
+mission: code-security
+description: Check a git repository for injection, leaked secrets, vulnerable dependencies and broken access control, and prepare fix branches proven by tests.
+source:
+  type: repo
+  # path is given per run (POST /api/runs {"mission": "code-security", "repo": "vulnerable-api"});
+  # it must be a git repository inside one of SWARM_REPO_ROOTS.
+  path: vulnerable-api
+  max_files: 2000
+  test: npm test               # runs in the sandbox (no network) to prove each code fix
+  test_image: node:22-bookworm-slim
+cell: file
+priority: risk # request handlers, queries and secrets are checked first
+skills: [semgrep, gitleaks, osv-scanner, access-control]
+bees: 4
+budget:
+  max_usd: 1.00
+verify:
+  mode: queen
+  min_confidence: 0.5
+
+heal:
+  bandage: rotate a leaked secret now (only you can do that, where it is issued)
+  fix: a branch with the code change and a test that fails before it and passes after it
+# The engine never changes your main branch: an approved fix becomes a new
+# branch (swarm/fix-...) in the repository, ready to review and merge.
+policy:
+  ask_me: [fix code, upgrade dependency, rotate secret]

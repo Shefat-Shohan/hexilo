@@ -22,6 +22,11 @@ export type Mission = {
   cell: string;
   cells: number;
   url?: string;
+  repo?: string; // repo missions: default repository folder
+  test?: string; // repo missions: the command that proves code fixes
+  image?: string; // image missions: the default design
+  match_target?: number;
+  max_rounds?: number;
   skills: string[];
   bees: number;
   budget_usd: number;
@@ -49,6 +54,8 @@ export type Summary = {
   llm_calls: number;
   llm_cost_usd: number;
   fixes?: Record<string, number>;
+  broadcast_version?: number;
+  escalations?: Record<string, number>;
 };
 
 export type Cell = {
@@ -62,7 +69,12 @@ export type Cell = {
   rejected: number;
   merged: number;
   error?: string | null;
+  score?: number; // image runs: 0..1 match with the design
+  round?: number;
 };
+
+// A cell with its context (image runs: a section's design, score and notes).
+export type CellDetail = { id: number; key: string; type: string; state: CellState; context: Record<string, unknown> };
 
 export type LogLine = { id: number; time: string; level: string; msg: string };
 export type Snapshot = { run: Run; summary: Summary; cells: Cell[]; log: LogLine[] | null };
@@ -81,6 +93,59 @@ export type Finding = {
   merged_into?: number;
   verdict_reason?: string;
   verified_by?: string;
+  broadcast_version?: number;
+};
+
+// The queen's broadcast: her current instructions to every bee of a run.
+export type BroadcastFilter = { skill?: string; title_contains?: string; below_severity?: string; reason?: string };
+export type Broadcast = {
+  version: number;
+  goal: string;
+  rules: string[];
+  priorities: string[];
+  language: "en" | "bn";
+  escalate_below: number;
+  ignore: BroadcastFilter[];
+};
+export type BroadcastRow = Broadcast & { author: string; reason: string; created_at: string };
+export type BroadcastChange = {
+  goal?: string;
+  add_rules?: string[];
+  remove_rules?: string[];
+  priorities?: string[];
+  language?: string;
+  escalate_below?: number;
+  add_ignore?: BroadcastFilter[];
+  remove_ignore?: BroadcastFilter[];
+  reason: string;
+};
+
+export type Escalation = {
+  id: number;
+  cell_id: number;
+  cell_key: string;
+  skill: string;
+  from_brain: "rule" | "bee";
+  reason: string;
+  finding?: Pick<Finding, "skill" | "severity" | "title" | "evidence" | "suggested_fix" | "confidence">;
+  state: "reported" | "dismissed" | "unresolved";
+  decided_by: string;
+  decision_reason: string;
+  finding_id?: number;
+  broadcast_version: number;
+  created_at: string;
+};
+
+export type ChatMessage = {
+  id: number;
+  run_id: number;
+  role: "person" | "queen";
+  text: string;
+  cell_id?: number;
+  proposal?: BroadcastChange;
+  applied_version?: number;
+  by?: string;
+  created_at: string;
 };
 
 export type FixState = "proposed" | "approved" | "applied" | "healed" | "failed" | "declined" | "lifted";
@@ -104,7 +169,7 @@ export type Fix = {
   finding_id: number;
   kind: "bandage" | "fix";
   action: string;
-  apply: "auto" | "manual"; // manual: a person makes the change on their system
+  apply: "auto" | "manual" | "branch"; // manual: a person makes the change; branch: committed to a new repo branch
   policy: "automatic" | "ask_me";
   state: FixState;
   summary: string;
@@ -113,11 +178,32 @@ export type Fix = {
   prepared_by: string;
   decided_by?: string;
   proof?: Proof;
+  change?: CodeChange;
   error?: string;
   created_at: string;
   decided_at?: string;
   applied_at?: string;
   checked_at?: string;
+};
+
+// One run of a repository's tests in the sandbox.
+export type TestRun = { command: string; exit: number; log: string; ms: number };
+
+// A code fix: the change, the proof test and its runs, and the branch once applied.
+export type CodeChange = {
+  base: string;
+  files: Record<string, string>;
+  test?: string;
+  diff: string;
+  proven: boolean;
+  baseline?: TestRun;
+  before?: TestRun; // the proof test on the current code: must fail
+  after?: TestRun; // the whole suite with the change: must pass
+  applied?: TestRun; // the suite on the branch's commit
+  branch?: string;
+  commit?: string;
+  attempts?: number;
+  note?: string;
 };
 
 export type FixRef = { id: number; action: string; apply: string; state: FixState; summary: string };
@@ -176,7 +262,11 @@ export const api = {
   status: () => call<Status>("/api/status"),
   missions: () => call<Mission[]>("/api/missions"),
   runs: () => call<Run[]>("/api/runs"),
-  startRun: (req: { mission: string; url?: string; budget_usd?: number }) =>
+  cellDetails: (runId: number) => call<CellDetail[]>(`/api/runs/${runId}/cells`),
+  sitePage: (runId: number) => `/api/runs/${runId}/site/index.html`,
+  siteZip: (runId: number) => `/api/runs/${runId}/site.zip`,
+  designFile: (runId: number, name: string, v?: string | number) => `/api/runs/${runId}/design/${name}${v !== undefined ? `?v=${v}` : ""}`,
+  startRun: (req: { mission: string; url?: string; repo?: string; budget_usd?: number; image?: string; image_base64?: string; instructions?: string }) =>
     call<{ id: number }>("/api/runs", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -194,6 +284,21 @@ export const api = {
   declineFix: (id: number) => call<Fix>(`/api/fixes/${id}/decline`, { method: "POST" }),
   recheckFix: (id: number) => call<Fix>(`/api/fixes/${id}/recheck`, { method: "POST" }),
   approveAll: (runId: number) => call<{ approved: number }>(`/api/runs/${runId}/fixes/approve-all`, { method: "POST" }),
+  broadcasts: (runId: number) => call<BroadcastRow[]>(`/api/runs/${runId}/broadcasts`),
+  rebroadcast: (runId: number, body: { change: BroadcastChange } | { chat_message_id: number }) =>
+    call<{ version: number }>(`/api/runs/${runId}/broadcasts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  escalations: (runId: number, cellId?: number) => call<Escalation[]>(`/api/runs/${runId}/escalations${cellId ? `?cell=${cellId}` : ""}`),
+  chat: (runId: number) => call<ChatMessage[]>(`/api/runs/${runId}/chat`),
+  ask: (runId: number, text: string, cellId?: number) =>
+    call<{ question: ChatMessage; answer: ChatMessage }>(`/api/runs/${runId}/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(cellId ? { text, cell_id: cellId } : { text }),
+    }),
   reportHTML: (runId: number, download = false) => `/api/runs/${runId}/report.html${download ? "?download=1" : ""}`,
 };
 

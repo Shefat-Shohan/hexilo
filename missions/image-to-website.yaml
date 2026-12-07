@@ -1,0 +1,26 @@
+# Phase 4: image to website. Upload a design (or use the sample) and the
+# queen reads it into sections; builder bees write each section's HTML and
+# CSS; the engine renders the page in a browser and compares every section
+# with the design. Sections below the target go round again with a diff
+# bee's notes. The finished page gets a health check (accessibility and SEO
+# tags) and downloads as a zip.
+mission: image-to-website
+description: Turn a design image of a landing page into a real, accessible web page that looks like it.
+
+source:
+  type: image
+  image: designs/coffee.png # relative to SWARM_REPO_ROOTS; a run can upload its own
+  match_target: 0.85
+  max_rounds: 4
+
+cell: section
+skills: [seo-tags] # checks the finished page; axe runs in the same browser
+bees: 4
+budget:
+  max_usd: 2.00
+verify:
+  mode: rules
+
+broadcast:
+  priorities: [layout and spacing, colours, text exactly as in the design]
+  language: en

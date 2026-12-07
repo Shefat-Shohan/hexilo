@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -52,6 +53,9 @@ type Server struct {
 	Runs    Runs
 	Events  Events // nil: no live stream
 	Heal    Healer
+	Brain   Brain // nil: no broadcast or chat endpoints
+	Board   Board
+	Files   Files // nil: no site or design downloads
 }
 
 // Handler returns the HTTP routes.
@@ -76,6 +80,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/fixes/{id}/approve", s.approveFix)
 	mux.HandleFunc("POST /api/fixes/{id}/decline", s.declineFix)
 	mux.HandleFunc("POST /api/fixes/{id}/recheck", s.recheckFix)
+	s.brainRoutes(mux)
+	s.siteRoutes(mux)
 	return mux
 }
 
@@ -106,7 +112,12 @@ type missionView struct {
 	Source      string   `json:"source"`
 	Cell        string   `json:"cell"`
 	Cells       int      `json:"cells"`
-	URL         string   `json:"url,omitempty"` // website missions: default start URL
+	URL         string   `json:"url,omitempty"`   // website missions: default start URL
+	Repo        string   `json:"repo,omitempty"`  // repo missions: default repository folder
+	Test        string   `json:"test,omitempty"`  // repo missions: the command that proves code fixes
+	Image       string   `json:"image,omitempty"` // image missions: the default design
+	MatchTarget float64  `json:"match_target,omitempty"`
+	MaxRounds   int      `json:"max_rounds,omitempty"`
 	Skills      []string `json:"skills"`
 	Bees        int      `json:"bees"`
 	BudgetUSD   float64  `json:"budget_usd"`
@@ -118,7 +129,7 @@ func (s *Server) listMissions(w http.ResponseWriter, _ *http.Request) {
 	for _, m := range s.Swarm.MissionList() {
 		out = append(out, missionView{
 			Name: m.Name, Description: m.Description, Source: m.Source.Type, Cell: m.Cell,
-			Cells: len(m.Source.Cells), URL: m.Source.URL, Skills: m.Skills, Bees: m.Bees, BudgetUSD: m.Budget.MaxUSD, VerifyMode: m.Verify.Mode,
+			Cells: len(m.Source.Cells), URL: m.Source.URL, Repo: m.Source.Path, Test: m.Source.Test, Image: m.Source.Image, MatchTarget: m.Source.MatchTarget, MaxRounds: m.Source.MaxRounds, Skills: m.Skills, Bees: m.Bees, BudgetUSD: m.Budget.MaxUSD, VerifyMode: m.Verify.Mode,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -127,16 +138,34 @@ func (s *Server) listMissions(w http.ResponseWriter, _ *http.Request) {
 type startRunRequest struct {
 	Mission   string   `json:"mission"`
 	BudgetUSD *float64 `json:"budget_usd,omitempty"`
-	URL       string   `json:"url,omitempty"` // website missions: start URL
+	URL       string   `json:"url,omitempty"`  // website missions: start URL
+	Repo      string   `json:"repo,omitempty"` // repo missions: repository folder under SWARM_REPO_ROOTS
+	// Image missions: a design path under the roots, or the design itself
+	// (base64 PNG or JPEG), and what the page is for.
+	Image        string `json:"image,omitempty"`
+	ImageBase64  string `json:"image_base64,omitempty"`
+	Instructions string `json:"instructions,omitempty"`
 }
 
 func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
 	var req startRunRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 17<<20)) // a design image fits
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
 		return
+	}
+	var image []byte
+	if req.ImageBase64 != "" {
+		b64 := req.ImageBase64
+		if i := strings.Index(b64, ";base64,"); i >= 0 && strings.HasPrefix(b64, "data:") {
+			b64 = b64[i+8:]
+		}
+		var err error
+		if image, err = base64.StdEncoding.DecodeString(b64); err != nil {
+			writeError(w, http.StatusBadRequest, "image_base64 is not base64")
+			return
+		}
 	}
 	if req.Mission == "" {
 		writeError(w, http.StatusBadRequest, "mission is required")
@@ -150,7 +179,8 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request) {
 		}
 		budget = *req.BudgetUSD
 	}
-	id, err := s.Swarm.StartRun(r.Context(), swarm.RunRequest{Mission: req.Mission, BudgetUSD: budget, URL: req.URL})
+	id, err := s.Swarm.StartRun(r.Context(), swarm.RunRequest{Mission: req.Mission, BudgetUSD: budget, URL: req.URL, Repo: req.Repo,
+		Image: req.Image, ImageData: image, Instructions: req.Instructions})
 	if errors.Is(err, swarm.ErrUnknownMission) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return

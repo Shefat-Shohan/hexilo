@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nadia Rahman, product designer</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "DejaVu Sans", sans-serif; color: #111; background: #fff; }
+  .wrap { width: 1080px; margin: 0 auto; }
+  nav { display: flex; justify-content: space-between; align-items: center; height: 80px; font-size: 15px; }
+  nav b { font-size: 18px; }
+  nav span { margin-left: 32px; color: #555; }
+  .intro { padding: 72px 0 64px; }
+  .intro h1 { font-size: 64px; line-height: 1.05; letter-spacing: -1px; width: 820px; }
+  .intro h1 em { font-style: normal; color: #e0483e; }
+  .intro p { margin-top: 26px; font-size: 20px; color: #555; width: 600px; line-height: 1.55; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; padding-bottom: 72px; }
+  .tile { height: 300px; border-radius: 14px; padding: 28px; display: flex; flex-direction: column; justify-content: flex-end; color: #fff; }
+  .tile h3 { font-size: 24px; }
+  .tile p { font-size: 15px; opacity: 0.85; margin-top: 6px; }
+  .t1 { background: #e0483e; } .t2 { background: #1f6f5c; } .t3 { background: #2d3a8c; } .t4 { background: #f2b33d; color: #111; }
+  .about { background: #f5f3ef; padding: 72px 0; }
+  .about .wrap { display: grid; grid-template-columns: 320px 1fr; gap: 56px; align-items: center; }
+  .avatar { width: 320px; height: 320px; border-radius: 50%; background: linear-gradient(135deg, #e0483e, #f2b33d); }
+  .about h2 { font-size: 34px; margin-bottom: 18px; }
+  .about p { font-size: 18px; line-height: 1.6; color: #444; margin-bottom: 14px; }
+  .contact { padding: 72px 0; text-align: center; }
+  .contact h2 { font-size: 44px; margin-bottom: 26px; }
+  .btn { display: inline-block; background: #111; color: #fff; padding: 16px 34px; border-radius: 999px; font-size: 17px; }
+  footer { border-top: 1px solid #e5e5e5; padding: 26px 0; font-size: 14px; color: #777; text-align: center; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <nav><b>Nadia Rahman</b><div><span>Work</span><span>About</span><span>Contact</span></div></nav>
+    <section class="intro">
+      <h1>I design calm, useful products for <em>busy people</em>.</h1>
+      <p>Product designer in Dhaka. Eight years of apps for banks, clinics and schools, from first sketch to launch.</p>
+    </section>
+    <section class="grid">
+      <div class="tile t1"><h3>Shohoj Pay</h3><p>Mobile banking for first-time users</p></div>
+      <div class="tile t2"><h3>Clinic Queue</h3><p>Less waiting at public hospitals</p></div>
+      <div class="tile t3"><h3>Pathshala</h3><p>Homework app for rural schools</p></div>
+      <div class="tile t4"><h3>Bazaar List</h3><p>Shared shopping lists for families</p></div>
+    </section>
+  </div>
+  <section class="about">
+    <div class="wrap">
+      <div class="avatar"></div>
+      <div>
+        <h2>About me</h2>
+        <p>I start with the people who will use the product: I visit them, watch them work and test early sketches with them.</p>
+        <p>Before design I studied computer science, so I enjoy working closely with engineers.</p>
+      </div>
+    </div>
+  </section>
+  <section class="contact"><h2>Let's work together</h2><span class="btn">hello@nadia.example</span></section>
+  <footer>© 2026 Nadia Rahman</footer>
+</body>
+</html>

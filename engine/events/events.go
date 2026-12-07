@@ -35,6 +35,10 @@ const (
 	TypeCells = "cells" // cells were added (map done): reload the cell list
 	TypeLog   = "log"   // a line for the run's log: id, level, msg
 	TypeFix   = "fix"   // a fix or bandage changed: id, cell_id, state
+	// TypeBroadcast: the queen's broadcast has a new version: version, author, reason.
+	TypeBroadcast = "broadcast"
+	// TypeChat: a chat message was added: id, role.
+	TypeChat = "chat"
 )
 
 // Event is one update for one run.

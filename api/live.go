@@ -29,6 +29,9 @@ type cellView struct {
 	Rejected  int     `json:"rejected"`
 	Merged    int     `json:"merged"`
 	Error     *string `json:"error,omitempty"`
+	// Image runs: how close the section is to the design, and its round.
+	Score *float64 `json:"score,omitempty"`
+	Round *float64 `json:"round,omitempty"`
 }
 
 type snapshot struct {
@@ -68,6 +71,12 @@ func (s *Server) snapshot(r *http.Request, id int64) (*snapshot, error) {
 		n := counts[c.ID]
 		out.Cells[i] = cellView{ID: c.ID, Key: c.Key, State: c.State, Demand: c.Demand, Bee: c.ClaimedBy,
 			Suspected: n["suspected"], Confirmed: n["confirmed"], Rejected: n["rejected"], Merged: n["merged"], Error: c.Error}
+		if v, ok := c.Context["score"].(float64); ok {
+			out.Cells[i].Score = &v
+		}
+		if v, ok := c.Context["round"].(float64); ok && c.Type == "section" {
+			out.Cells[i].Round = &v
+		}
 	}
 	return out, nil
 }

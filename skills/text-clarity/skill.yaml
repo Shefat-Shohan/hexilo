@@ -1,0 +1,30 @@
+name: text-clarity
+description: Model bee with a role card - sentences a customer would stumble over (unclear, too long, jargon, vague promises)
+runner: model
+cell_types: [text]
+timeout: 2m
+max_bytes: 6000
+role_card:
+  job: Read one short piece of customer-facing text and report what would make a customer stop and re-read it.
+  report:
+    - a sentence a customer must read twice to understand (too long, nested clauses, unclear "it" or "this")
+    - jargon or internal words a customer would not know
+    - a promise or instruction that is vague (no number, no place, no next step)
+  ignore:
+    - spelling, repeated words and formatting (other bees check those)
+    - tone or style you merely prefer
+  examples:
+    - input: "Click Save. Your changes are kept for 30 days."
+      findings: []
+    - input: "Leveraging our synergistic SLA-backed ingestion pipeline, the reconciliation of it happens soon."
+      findings:
+        - severity: low
+          title: Jargon a customer would not know
+          evidence: ["synergistic SLA-backed ingestion pipeline"]
+          suggested_fix: "Say what happens in plain words, for example: \"We import your data automatically.\""
+          confidence: 0.9
+        - severity: low
+          title: Vague promise
+          evidence: ["happens soon"]
+          suggested_fix: "Give a time, for example: \"within 24 hours\"."
+          confidence: 0.85
