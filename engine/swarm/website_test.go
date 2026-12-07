@@ -153,3 +153,54 @@ func deref(s *string) string {
 	}
 	return *s
 }
+
+// With the sitemap skill, a crawl makes one sitemap cell; only the sitemap
+// skill runs on it. The fixture site has no sitemap.
+func TestWebsiteRunSitemapCell(t *testing.T) {
+	pool := testPool(t)
+	site := httptest.NewServer(http.FileServer(http.Dir(filepath.Join("..", "..", "connectors", "website", "testdata", "site"))))
+	defer site.Close()
+	src := strings.Replace(websiteMission, "skills: [seo-tags, broken-links]", "skills: [seo-tags, sitemap]", 1)
+	reg := testRegistry()
+	m, err := mission.Parse([]byte(src), reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := startEngine(t, pool, m, &queen.Queen{}, func(e *Engine) {
+		e.AllowedHosts = []string{mustHost(t, site.URL)}
+		e.CrawlAllowPrivate = true
+	})
+	ctx := context.Background()
+	runID, err := e.StartRun(ctx, RunRequest{Mission: "site", BudgetUSD: -1, URL: site.URL + "/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run := waitDone(t, e.Store, runID); run.State != store.RunCompleted {
+		t.Fatalf("run %s: %v", run.State, deref(run.Error))
+	}
+	var sitemapID int64
+	if err := pool.QueryRow(ctx, `SELECT id FROM cells WHERE run_id = $1 AND type = 'sitemap' AND key = $2`,
+		runID, site.URL+"/sitemap.xml").Scan(&sitemapID); err != nil {
+		t.Fatalf("no sitemap cell: %v", err)
+	}
+	var skills []string
+	rows, _ := pool.Query(ctx, `SELECT skill FROM skill_runs WHERE cell_id = $1`, sitemapID)
+	for rows.Next() {
+		var s string
+		rows.Scan(&s)
+		skills = append(skills, s)
+	}
+	rows.Close()
+	if len(skills) != 1 || skills[0] != "sitemap" {
+		t.Fatalf("skills on the sitemap cell: %v", skills)
+	}
+	found, _ := e.Store.ListCellFindings(ctx, runID, sitemapID)
+	if len(found) != 1 || found[0].Title != "No XML sitemap found" || found[0].State != "confirmed" {
+		t.Fatalf("sitemap findings: %+v", found)
+	}
+	var onPages int
+	pool.QueryRow(ctx, `SELECT count(*) FROM skill_runs r JOIN cells c ON c.id = r.cell_id WHERE c.run_id = $1 AND c.type = 'page' AND r.skill = 'sitemap'`, runID).Scan(&onPages)
+	if onPages != 0 {
+		t.Fatalf("sitemap skill ran on %d pages", onPages)
+	}
+}

@@ -1,0 +1,6 @@
+body { font-family: Trebuchet MS, sans-serif; color: #1f1f1f; background: #fbfff7; max-width: 760px; margin: 0 auto; padding: 16px; line-height: 1.6; }
+nav a { margin-right: 12px; color: #2b6a1f; }
+a { color: #2b6a1f; }
+img { max-width: 100%; height: auto; }
+footer { margin-top: 40px; font-size: 14px; color: #444; }
+.hidden { display: none; }

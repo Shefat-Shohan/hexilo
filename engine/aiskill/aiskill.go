@@ -40,6 +40,7 @@ var ErrNoModel = errors.New("no LLM provider configured (SWARM_LLM_PROVIDER); no
 // Register adds the AI skills. With a nil provider they still exist (so
 // missions load) but report every cell as not checked.
 func Register(r *skill.Registry, p llm.Provider) {
+	RegisterWebsite(r, p)
 	r.RegisterBuiltinSkill(&skill.Skill{
 		Name:        "access-control",
 		Description: "AI bee: request handlers that read or change another user's records, or sensitive routes without a login check",

@@ -32,8 +32,17 @@ func Digest(page []byte, maxText int) string {
 			case "title":
 				head = append(head, "<title>"+nodeText(n)+"</title>")
 			case "meta":
-				if name := firstNonEmpty(attr(n, "name"), attr(n, "property"), attr(n, "http-equiv")); name != "" {
-					head = append(head, fmt.Sprintf(`<meta %s content=%q>`, name, attr(n, "content")))
+				// Written as real markup: the queen once read "<meta robots ...>"
+				// as an invalid tag and rejected a real noindex finding.
+				key, name := "name", attr(n, "name")
+				if name == "" {
+					key, name = "property", attr(n, "property")
+				}
+				if name == "" {
+					key, name = "http-equiv", attr(n, "http-equiv")
+				}
+				if name != "" {
+					head = append(head, fmt.Sprintf(`<meta %s=%q content=%q>`, key, name, attr(n, "content")))
 				} else if cs := attr(n, "charset"); cs != "" {
 					head = append(head, fmt.Sprintf(`<meta charset=%q>`, cs))
 				}
@@ -43,8 +52,13 @@ func Digest(page []byte, maxText int) string {
 				}
 			case "body":
 				inBody = true
-			case "h1", "h2", "h3":
-				outline = append(outline, fmt.Sprintf("%s: %s", n.Data, nodeText(n)))
+			case "h1", "h2", "h3", "h4", "h5", "h6":
+				// Every level: a skipped level (h2 then h4) must be visible here.
+				t := nodeText(n)
+				if t == "" {
+					t = "(empty)"
+				}
+				outline = append(outline, fmt.Sprintf("%s: %s", n.Data, t))
 			case "img":
 				images++
 				if _, ok := attrOK(n, "alt"); !ok {

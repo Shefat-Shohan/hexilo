@@ -466,7 +466,7 @@ func (e *Engine) mapWebsite(ctx context.Context, runID int64, m *mission.Mission
 		cfg.Renderer = e.Renderer
 	}
 	res, err := website.Crawl(ctx, cfg)
-	if errors.Is(err, website.ErrBlockedAddress) {
+	if errors.Is(err, website.ErrBlockedAddress) || errors.Is(err, website.ErrBadCertificate) {
 		return nil, &permanentError{err.Error()}
 	}
 	if err != nil {
@@ -494,15 +494,32 @@ func (e *Engine) mapWebsite(ctx context.Context, runID int64, m *mission.Mission
 		if err := e.Files.Put(ctx, ref, bytes.NewReader(p.HTML)); err != nil {
 			return nil, err
 		}
-		bad := make([]any, 0, len(p.BadLinks))
-		for _, b := range p.BadLinks {
-			bad = append(bad, map[string]any{"url": b.URL, "status": b.Status, "error": b.Error, "internal": b.Internal})
-		}
-		cctx, err := jsonRoundTrip(map[string]any{
+		fields := map[string]any{
 			"url": p.URL, "status": p.Status, "depth": p.Depth, "inlinks": p.Inlinks,
-			"fetch_ms": p.FetchMS, "bytes": len(p.HTML), "title": p.Title,
-			"links_total": len(p.Links), "links_checked": p.Checked, "bad_links": bad, "rendered": p.Rendered,
-		})
+			"fetch_ms": p.FetchMS, "bytes": len(p.HTML), "title": p.Title, "rendered": p.Rendered,
+		}
+		for k, v := range pageFacts(p) {
+			fields[k] = v
+		}
+		if len(p.NearDuplicates) > 0 {
+			fields["near_duplicates"] = p.NearDuplicates
+		}
+		// The certificate belongs to the host; it is reported once, on the start page.
+		if p.Depth == 0 && res.TLS != nil {
+			fields["tls"] = res.TLS
+		}
+		for k, v := range linkFields(p) {
+			fields[k] = v
+		}
+		// Site-wide duplicates are only known from a full crawl: a re-check of
+		// one page keeps these and compares the page's new title with them.
+		if len(p.SameTitle) > 0 {
+			fields["same_title"] = map[string]any{"text": p.Title, "pages": p.SameTitle}
+		}
+		if len(p.SameDescription) > 0 {
+			fields["same_description"] = map[string]any{"text": p.Description, "pages": p.SameDescription}
+		}
+		cctx, err := jsonRoundTrip(fields)
 		if err != nil {
 			return nil, err
 		}
@@ -515,10 +532,114 @@ func (e *Engine) mapWebsite(ctx context.Context, runID int64, m *mission.Mission
 	if len(cells) == 0 {
 		return nil, &permanentError{fmt.Sprintf("no HTML pages could be fetched from %s", m.Source.URL)}
 	}
+	// The sitemap is one more cell (type sitemap): only sitemap skills see it.
+	if sm := res.Sitemap; sm != nil && sm.URL != "" && e.runsOn(m, mission.CellSitemap) {
+		c, err := e.sitemapCell(ctx, runID, sm, fmt.Sprintf("sitemaps/run_%d/sitemap.xml", runID))
+		if err != nil {
+			return nil, err
+		}
+		cells = append(cells, c)
+	}
+	if rb := res.Robots; rb != nil && e.runsOn(m, mission.CellRobots) {
+		c, err := e.robotsCell(ctx, rb, fmt.Sprintf("sitemaps/run_%d/robots.txt", runID))
+		if err != nil {
+			return nil, err
+		}
+		cells = append(cells, c)
+	}
 	return cells, nil
 }
 
+// runsOn reports whether one of the mission's skills names cellType.
+func (e *Engine) runsOn(m *mission.Mission, cellType string) bool {
+	for _, name := range m.Skills {
+		if s, ok := e.Skills.Get(name); ok && s.Lists(cellType) {
+			return true
+		}
+	}
+	return false
+}
+
+// sitemapBodyBytes caps the sitemap XML kept as the cell's content.
+const sitemapBodyBytes = 256 << 10
+
+// sitemapCell stores what the crawl learned about the sitemap as a cell,
+// with its XML at ref.
+func (e *Engine) sitemapCell(ctx context.Context, runID int64, sm *website.Sitemap, ref string) (store.NewCell, error) {
+	body := sm.Body
+	if len(body) > sitemapBodyBytes {
+		body = body[:sitemapBodyBytes]
+	}
+	if err := e.Files.Put(ctx, ref, bytes.NewReader(body)); err != nil {
+		return store.NewCell{}, err
+	}
+	cctx, err := jsonRoundTrip(sitemapFields(sm))
+	if err != nil {
+		return store.NewCell{}, err
+	}
+	// Demand 0: checked after the pages most of the site links to.
+	return store.NewCell{Key: sm.URL, Type: mission.CellSitemap, Ref: ref, Context: cctx}, nil
+}
+
+// sitemapFields is what the sitemap skill reads.
+func sitemapFields(sm *website.Sitemap) map[string]any {
+	results := func(rs []website.LinkResult) []any {
+		out := make([]any, 0, len(rs))
+		for _, r := range rs {
+			m := map[string]any{"url": r.URL, "status": r.Status, "error": r.Error}
+			if len(r.Redirects) > 0 {
+				m["redirects"] = r.Redirects
+			}
+			out = append(out, m)
+		}
+		return out
+	}
+	return map[string]any{
+		"url": sm.URL, "found": sm.Found, "status": sm.Status, "error": sm.Error, "inlinks": 0,
+		"files": sm.Files, "failed_files": results(sm.Failed), "skipped_files": sm.Skipped,
+		"listed": len(sm.URLs), "other_host": sm.OtherHost, "truncated": sm.Truncated,
+		"problems": results(sm.Problems), "blocked": sm.Blocked, "unchecked": sm.Unchecked,
+	}
+}
+
 // jsonRoundTrip gives context the same JSON types it has when read back.
+// linkFields is what the crawler's link checks found for a page: broken and
+// redirected links, images and the canonical URL. The broken-links,
+// redirect-chains, images and seo-tags skills read these.
+func linkFields(p *website.Page) map[string]any {
+	result := func(r website.LinkResult) map[string]any {
+		m := map[string]any{"url": r.URL, "status": r.Status, "error": r.Error, "internal": r.Internal}
+		if len(r.Redirects) > 0 {
+			m["redirects"] = r.Redirects
+		}
+		if r.Bytes > 0 {
+			m["bytes"] = r.Bytes
+		}
+		if r.Type != "" {
+			m["type"] = r.Type
+		}
+		return m
+	}
+	list := func(rs []website.LinkResult) []any {
+		out := make([]any, 0, len(rs))
+		for _, r := range rs {
+			out = append(out, result(r))
+		}
+		return out
+	}
+	f := map[string]any{
+		"links_total": len(p.Links), "links_checked": p.Checked,
+		"bad_links": list(p.BadLinks), "redirected_links": list(p.RedirectedLinks), "images": list(p.Images),
+	}
+	if p.Canonical != "" {
+		f["canonical"] = p.Canonical
+		if p.CanonicalCheck != nil {
+			f["canonical_check"] = result(*p.CanonicalCheck)
+		}
+	}
+	return f
+}
+
 func jsonRoundTrip(in map[string]any) (map[string]any, error) {
 	b, err := json.Marshal(in)
 	if err != nil {
@@ -585,7 +706,7 @@ func (e *Engine) scanRun(ctx context.Context, runID int64) error {
 		Store: e.Store, RunID: runID, Role: llm.RoleBee, Purpose: "scan",
 		OnUnknownPrice: func(model string) { slog.Warn("no price for model; cost recorded as 0", "model", model) },
 	}, run.BudgetUSD, run.CostUSD)
-	bctx := aiskill.WithBudget(ctx, budget)
+	bctx := aiskill.WithImageFetcher(aiskill.WithBudget(ctx, budget), e.fetchImage)
 
 	if m.Source.Type == "image" {
 		err := e.buildRun(bctx, run, m, h)
@@ -654,8 +775,11 @@ func (e *Engine) toVerify(ctx context.Context, runID int64) error {
 	})
 }
 
-// bee claims cells until none are left.
+// bee claims cells until none are left. Its skill session keeps one worker
+// per container skill for all the cells it claims in this run.
 func (e *Engine) bee(ctx context.Context, h *hive, bee string, skills []*skill.Skill) {
+	sess := e.Exec.NewSession()
+	defer sess.Close()
 	for ctx.Err() == nil {
 		cell, err := e.Store.ClaimCell(ctx, h.runID, bee)
 		if err != nil {
@@ -667,7 +791,7 @@ func (e *Engine) bee(ctx context.Context, h *hive, bee string, skills []*skill.S
 		if cell == nil {
 			return
 		}
-		if err := e.work(ctx, h, bee, cell, skills); err != nil {
+		if err := e.work(ctx, sess, h, bee, cell, skills); err != nil {
 			slog.Error("cell failed", "bee", bee, "cell", cell.Key, "err", err)
 		}
 	}
@@ -675,7 +799,8 @@ func (e *Engine) bee(ctx context.Context, h *hive, bee string, skills []*skill.S
 
 // work runs every skill on one cell under the run's current broadcast,
 // sorts the reports (ignore filters, escalations) and stores them.
-func (e *Engine) work(ctx context.Context, h *hive, bee string, cell *store.Cell, skills []*skill.Skill) error {
+func (e *Engine) work(ctx context.Context, sess *skill.Session, h *hive, bee string, cell *store.Cell, skills []*skill.Skill) error {
+	ctx = store.WithCell(ctx, cell.ID)
 	b, err := h.broadcast(ctx)
 	if err != nil {
 		return e.completeCell(ctx, cell, bee, store.CellError, "reading the queen's broadcast: "+err.Error(), 0, sorted{}, nil)
@@ -700,9 +825,12 @@ func (e *Engine) work(ctx context.Context, h *hive, bee string, cell *store.Cell
 		if !s.MatchesPath(in) {
 			continue // e.g. the dependency scanner on a source file
 		}
+		if !runsOnCell(s, cell.Type) {
+			continue
+		}
 		ran++
 		start := time.Now()
-		out, err := e.Exec.Run(ctx, s, in, content)
+		out, err := sess.Run(ctx, s, in, content)
 		if ctx.Err() != nil {
 			// Shutting down: hand the cell back instead of recording a failure.
 			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -878,6 +1006,7 @@ const verifyParallel = 4
 const queenTextBytes = 6000
 
 func (e *Engine) verifyCell(ctx context.Context, m *mission.Mission, c store.Cell, budget queen.Budget) error {
+	ctx = store.WithCell(ctx, c.ID)
 	found, err := e.Store.SuspectedFindings(ctx, c.ID)
 	if err != nil {
 		return err
@@ -963,4 +1092,47 @@ func (e *Engine) saveReport(ctx context.Context, runID int64) error {
 		return err
 	}
 	return e.Files.Put(ctx, ReportKey(runID), bytes.NewReader(b))
+}
+
+// runsOnCell: a site cell (sitemap, robots.txt) gets only the skills that
+// list its type, and a skill that lists a site cell type runs nowhere else
+// unless it also accepts the cell's type.
+func runsOnCell(s *skill.Skill, cellType string) bool {
+	if mission.IsSiteCell(cellType) {
+		return s.Lists(cellType)
+	}
+	for _, t := range mission.SiteCells {
+		if s.Lists(t) {
+			return s.Lists(cellType)
+		}
+	}
+	return true
+}
+
+// pageFacts: how fast the page answered, the X-Robots-Tag header, and how
+// many words its main text has. A re-check refreshes all three.
+func pageFacts(p *website.Page) map[string]any {
+	// robots_header is always set, so a re-check clears one that was removed.
+	return map[string]any{"ttfb_ms": p.TTFBMS, "robots_header": p.RobotsTag, "word_count": len(website.MainWords(p.HTML))}
+}
+
+// robotsCell stores robots.txt as a cell, with its text at ref.
+func (e *Engine) robotsCell(ctx context.Context, rb *website.Robots, ref string) (store.NewCell, error) {
+	if err := e.Files.Put(ctx, ref, bytes.NewReader(rb.Body)); err != nil {
+		return store.NewCell{}, err
+	}
+	cctx, err := jsonRoundTrip(map[string]any{
+		"url": rb.URL, "status": rb.Status, "bytes": rb.Bytes, "sitemaps": rb.Sitemaps, "crawl_delay": rb.CrawlDelay,
+		"unknown": rb.Unknown, "orphans": rb.Orphans, "blocks_all": rb.BlocksAll, "blocks_googlebot": rb.BlocksGooglebot,
+		"blocked_assets": rb.BlockedAssets, "inlinks": 0,
+	})
+	if err != nil {
+		return store.NewCell{}, err
+	}
+	return store.NewCell{Key: rb.URL, Type: mission.CellRobots, Ref: ref, Context: cctx}, nil
+}
+
+// fetchImage downloads an image for the alt-text bee, under the crawler's guard.
+func (e *Engine) fetchImage(ctx context.Context, url string) ([]byte, string, error) {
+	return website.FetchImage(ctx, url, e.CrawlAllowPrivate, 4<<20)
 }

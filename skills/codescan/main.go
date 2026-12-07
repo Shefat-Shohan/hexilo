@@ -1,16 +1,19 @@
 // codescan wraps Semgrep, gitleaks and OSV-Scanner in the Swarm skill
-// contract: it reads /in/cell.json and the file it names, runs one tool on a
-// private copy of that file, and writes /out/findings.json.
+// contract as a long-running worker (engine/skill/worker.go): for each cell
+// on stdin it writes the file to an empty scan folder, runs one tool on it,
+// and answers on stdout.
 //
 //	codescan semgrep | gitleaks | osv
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -38,31 +41,11 @@ func main() {
 	if len(os.Args) != 2 {
 		fail(errors.New("usage: codescan semgrep|gitleaks|osv"))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	file, rel, err := load()
-	if err != nil {
-		fail(err)
+	tool := os.Args[1]
+	if tool != "semgrep" && tool != "gitleaks" && tool != "osv" {
+		fail(fmt.Errorf("unknown tool %q", tool))
 	}
-	var out []finding
-	switch os.Args[1] {
-	case "semgrep":
-		out, err = runSemgrep(ctx, file, rel)
-	case "gitleaks":
-		out, err = runGitleaks(ctx, file, rel)
-	case "osv":
-		out, err = runOSV(ctx, file, rel)
-	default:
-		err = fmt.Errorf("unknown tool %q", os.Args[1])
-	}
-	if err != nil {
-		fail(err)
-	}
-	if out == nil {
-		out = []finding{}
-	}
-	b, _ := json.Marshal(out)
-	if err := os.WriteFile("/out/findings.json", b, 0o644); err != nil {
+	if err := serve(tool, os.Stdin, os.Stdout); err != nil {
 		fail(err)
 	}
 }
@@ -72,17 +55,72 @@ func fail(err error) {
 	os.Exit(1)
 }
 
-// load copies the cell's file to /tmp/scan/<repo path>, so tools see its
-// real name and extension. It returns the copy and the repo path.
-func load() (string, string, error) {
-	b, err := os.ReadFile("/in/cell.json")
+// serve is the worker contract (engine/skill/worker.go): one JSON request
+// per stdin line, one "@swarm "-prefixed JSON response per stdout line,
+// until stdin closes. Tools' own output never reaches stdout.
+func serve(tool string, in io.Reader, out io.Writer) error {
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 64<<10), 64<<20)
+	for sc.Scan() {
+		var req struct {
+			ID      int64  `json:"id"`
+			Cell    cell   `json:"cell"`
+			Content []byte `json:"content"`
+		}
+		resp := map[string]any{}
+		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
+			resp["id"], resp["error"] = -1, "bad request: "+err.Error()
+		} else if findings, err := scan(tool, req.Cell, req.Content); err != nil {
+			resp["id"], resp["error"] = req.ID, err.Error()
+		} else {
+			resp["id"], resp["findings"] = req.ID, findings
+		}
+		b, _ := json.Marshal(resp)
+		if _, err := fmt.Fprintf(out, "@swarm %s\n", b); err != nil {
+			return err
+		}
+	}
+	return sc.Err()
+}
+
+// scan runs one tool on one cell. Every cell starts from an empty scan
+// folder: gitleaks scans the whole folder, so files left from an earlier
+// cell would be reported against this one.
+func scan(tool string, c cell, content []byte) ([]finding, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	if err := os.RemoveAll(scanDir); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(gitleaksReport)
+	defer os.RemoveAll(scanDir)
+	file, rel, err := load(c, content)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
-	var c cell
-	if err := json.Unmarshal(b, &c); err != nil {
-		return "", "", err
+	var out []finding
+	switch tool {
+	case "semgrep":
+		out, err = runSemgrep(ctx, file, rel)
+	case "gitleaks":
+		out, err = runGitleaks(ctx, file, rel)
+	case "osv":
+		out, err = runOSV(ctx, file, rel)
 	}
+	if out == nil {
+		out = []finding{}
+	}
+	return out, err
+}
+
+const (
+	scanDir        = "/tmp/scan"
+	gitleaksReport = "/tmp/gitleaks.json"
+)
+
+// load writes the cell's content to /tmp/scan/<repo path>, so tools see its
+// real name and extension. It returns that file and the repo path.
+func load(c cell, content []byte) (string, string, error) {
 	rel, _ := c.Context["path"].(string)
 	if rel == "" {
 		rel = path.Base(c.Ref)
@@ -90,11 +128,7 @@ func load() (string, string, error) {
 	if path.IsAbs(rel) || path.Clean(rel) != rel || strings.HasPrefix(rel, "..") {
 		return "", "", fmt.Errorf("bad path %q", rel)
 	}
-	content, err := os.ReadFile(filepath.Join("/in", filepath.FromSlash(c.Ref)))
-	if err != nil {
-		return "", "", err
-	}
-	dst := filepath.Join("/tmp/scan", filepath.FromSlash(rel))
+	dst := filepath.Join(scanDir, filepath.FromSlash(rel))
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", "", err
 	}
@@ -222,7 +256,7 @@ type leak struct {
 }
 
 func runGitleaks(ctx context.Context, file, rel string) ([]finding, error) {
-	report := "/tmp/gitleaks.json"
+	report := gitleaksReport
 	if _, err := run(ctx, nil, "gitleaks", "detect", "--no-git", "--no-banner", "--redact", "--exit-code", "0",
 		"--log-level", "error", "--source", filepath.Dir(file), "--report-format", "json", "--report-path", report); err != nil {
 		return nil, err

@@ -7,9 +7,10 @@
 //	output: [{"skill": "...", "severity": "medium", "title": "...", "evidence": [...],
 //	          "suggested_fix": "...", "confidence": 0.97}]
 //
-// Skills run either in-process (builtin: fast deterministic rules) or in a
-// container (input folder read-only, one writable output folder, hard timeout,
-// no network unless declared).
+// Skills run in-process (builtin: fast deterministic rules), on the bee model
+// (role cards), or in a container as a long-running worker that serves many
+// cells of one run (worker.go: hard timeout per cell, no network unless
+// declared).
 package skill
 
 import (
@@ -132,6 +133,17 @@ func (s *Skill) Supports(cellType string) bool {
 	return false
 }
 
+// Lists reports whether the skill names cellType explicitly (a skill with
+// no cell types accepts any, but lists none).
+func (s *Skill) Lists(cellType string) bool {
+	for _, t := range s.CellTypes {
+		if t == cellType {
+			return true
+		}
+	}
+	return false
+}
+
 // MatchesPath reports whether the skill should run on a cell (see Paths).
 func (s *Skill) MatchesPath(cell Cell) bool {
 	p, _ := cell.Context["path"].(string)
@@ -159,7 +171,7 @@ type Registry struct {
 // NewRegistry returns a registry with the builtin skills registered.
 func NewRegistry() *Registry {
 	r := &Registry{skills: map[string]*Skill{}}
-	for _, s := range append(builtins(), webBuiltins()...) {
+	for _, s := range append(append(append(append(builtins(), webBuiltins()...), pageBuiltins()...), siteBuiltins()...), phase2Builtins()...) {
 		r.skills[s.Name] = s
 	}
 	return r

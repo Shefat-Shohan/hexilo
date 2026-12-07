@@ -10,58 +10,60 @@ import (
 // ErrTimeout is returned when a skill exceeds its hard timeout.
 var ErrTimeout = errors.New("skill: timeout")
 
-// containerOverhead bounds the docker create/copy/remove steps around a
-// container skill. The skill's own Timeout applies only to its execution.
+// containerOverhead bounds starting a container skill's worker. The skill's
+// own Timeout applies to each cell.
 const containerOverhead = 2 * time.Minute
 
-// Executor runs a skill on one cell, whatever its runner.
+// Executor runs skills, whatever their runner.
 type Executor struct {
 	Docker *DockerRunner // nil disables container skills
 	Model  ModelRunner   // nil disables model skills (role cards)
 }
 
-// Run applies the skill's timeout, runs it, and validates the output.
+// Run runs one skill on one cell in a session of its own. Use a Session to
+// run many cells: container skills then keep their worker between cells.
 func (e *Executor) Run(ctx context.Context, s *Skill, cell Cell, content []byte) ([]Finding, error) {
+	sess := e.NewSession()
+	defer sess.Close()
+	return sess.Run(ctx, s, cell, content)
+}
+
+// Run applies the skill's timeout, runs it, and validates the output.
+func (s *Session) Run(ctx context.Context, sk *Skill, cell Cell, content []byte) ([]Finding, error) {
 	var (
 		out []Finding
 		err error
 	)
-	switch s.Runner {
+	switch sk.Runner {
 	case RunnerBuiltin:
-		tctx, cancel := context.WithTimeout(ctx, s.Timeout)
+		tctx, cancel := context.WithTimeout(ctx, sk.Timeout)
 		defer cancel()
-		out, err = runBuiltin(tctx, s, cell, content)
+		out, err = runBuiltin(tctx, sk, cell, content)
 		if errors.Is(tctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-			return nil, fmt.Errorf("%w: %s after %s", ErrTimeout, s.Name, s.Timeout)
+			return nil, fmt.Errorf("%w: %s after %s", ErrTimeout, sk.Name, sk.Timeout)
 		}
 	case RunnerContainer:
-		if e.Docker == nil {
-			return nil, fmt.Errorf("skill %s: container skills are disabled", s.Name)
+		if s.e.Docker == nil {
+			return nil, fmt.Errorf("skill %s: container skills are disabled", sk.Name)
 		}
-		// Building a missing image must not count against the timeout.
-		if err := e.Docker.EnsureImage(ctx, s); err != nil {
-			return nil, err
-		}
-		octx, cancel := context.WithTimeout(ctx, s.Timeout+containerOverhead)
-		defer cancel()
-		out, err = e.Docker.Run(octx, s, cell, content)
+		out, err = s.runContainer(ctx, sk, cell, content)
 	case RunnerModel:
-		if e.Model == nil {
-			return nil, fmt.Errorf("skill %s: no LLM provider for model skills", s.Name)
+		if s.e.Model == nil {
+			return nil, fmt.Errorf("skill %s: no LLM provider for model skills", sk.Name)
 		}
-		tctx, cancel := context.WithTimeout(ctx, s.Timeout)
+		tctx, cancel := context.WithTimeout(ctx, sk.Timeout)
 		defer cancel()
-		out, err = e.Model(tctx, s, cell, content)
+		out, err = s.e.Model(tctx, sk, cell, content)
 		if errors.Is(tctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-			return nil, fmt.Errorf("%w: %s after %s", ErrTimeout, s.Name, s.Timeout)
+			return nil, fmt.Errorf("%w: %s after %s", ErrTimeout, sk.Name, sk.Timeout)
 		}
 	default:
-		return nil, fmt.Errorf("skill %s: unknown runner %q", s.Name, s.Runner)
+		return nil, fmt.Errorf("skill %s: unknown runner %q", sk.Name, sk.Runner)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return Normalize(s.Name, out)
+	return Normalize(sk.Name, out)
 }
 
 // runBuiltin runs fn in a goroutine so a stuck rule still honours the timeout.

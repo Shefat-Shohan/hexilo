@@ -19,7 +19,7 @@ func webBuiltins() []*Skill {
 	return []*Skill{
 		{
 			Name:        "seo-tags",
-			Description: "Missing or weak title, meta description, h1 and viewport; noindex",
+			Description: "Missing, weak or duplicate title and meta description, h1, viewport, broken canonical; noindex",
 			Runner:      RunnerBuiltin,
 			CellTypes:   []string{"page"},
 			Timeout:     10 * time.Second,
@@ -41,7 +41,7 @@ type headInfo struct {
 	descriptions []string
 	h1           []string
 	viewport     bool
-	robots       string
+	robots       []string // "robots: noindex", "googlebot: noindex"
 	scripts      int
 	bodyText     int // visible characters in <body>, spaces excluded
 }
@@ -79,8 +79,11 @@ func readHead(content []byte) (*headInfo, error) {
 					h.descriptions = append(h.descriptions, strings.TrimSpace(getAttr(n, "content")))
 				case "viewport":
 					h.viewport = strings.TrimSpace(getAttr(n, "content")) != ""
-				case "robots":
-					h.robots = strings.ToLower(getAttr(n, "content"))
+				case "robots", "googlebot":
+					// googlebot rules apply to Google only, which is most search traffic.
+					if c := strings.ToLower(getAttr(n, "content")); c != "" {
+						h.robots = append(h.robots, name+": "+c)
+					}
 				}
 			case "h1":
 				h.h1 = append(h.h1, text(n))
@@ -133,8 +136,11 @@ func seoTags(_ context.Context, cell Cell, content []byte) ([]Finding, error) {
 	}
 
 	switch desc := first(h.descriptions); {
-	case len(h.descriptions) == 0 || desc == "":
+	case len(h.descriptions) == 0:
 		add("medium", "Page has no meta description", "Add a meta description of 50-160 characters summarising the page", 0.95)
+	case desc == "":
+		add("medium", "Page has an empty meta description", "Fill in the meta description with 50-160 characters summarising the page", 0.95,
+			`<meta name="description" content="">`)
 	case utf8.RuneCountInString(desc) > descMax:
 		add("low", fmt.Sprintf("Meta description is too long (%d characters)", utf8.RuneCountInString(desc)),
 			fmt.Sprintf("Shorten it to %d characters or fewer", descMax), 0.6, quote(desc))
@@ -158,10 +164,22 @@ func seoTags(_ context.Context, cell Cell, content []byte) ([]Finding, error) {
 	if !h.viewport {
 		add("medium", "No mobile viewport tag", `Add <meta name="viewport" content="width=device-width, initial-scale=1">`, 0.95)
 	}
-	if strings.Contains(h.robots, "noindex") {
-		// Often deliberate (thank-you pages, drafts): flag for review, not as certain.
-		add("medium", "Page tells search engines not to index it", "Remove noindex if this page should appear in search results", 0.6, "meta robots: "+h.robots)
+	// noindex can come from a meta tag (for all robots or Googlebot) or the
+	// X-Robots-Tag response header.
+	var noindex []string
+	for _, r := range h.robots {
+		if strings.Contains(r, "noindex") {
+			noindex = append(noindex, "meta "+r)
+		}
 	}
+	if hdr := str(cell.Context["robots_header"]); strings.Contains(strings.ToLower(hdr), "noindex") {
+		noindex = append(noindex, "X-Robots-Tag header: "+hdr)
+	}
+	if len(noindex) > 0 && !noindexOK(cell) {
+		// Often deliberate (thank-you pages, drafts): flag for review, not as certain.
+		add("medium", "Page tells search engines not to index it", "Remove noindex if this page should appear in search results", 0.6, noindex...)
+	}
+	out = append(out, siteFindings(cell, h)...)
 	return out, nil
 }
 

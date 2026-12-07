@@ -12,7 +12,7 @@ source:
   render: auto # load pages in a browser when the site is built with JavaScript (React, Vue, ...)
 cell: page
 priority: inlinks # pages more of the site links to are checked first
-skills: [seo-tags, broken-links, lighthouse, axe]
+skills: [seo-tags, headings, images, broken-links, redirect-chains, speed, https, ssl, sitemap, robots-txt, title-match, thin-content, alt-text, rewrites, lighthouse, axe]
 bees: 2 # each bee runs a browser; keeps load on the site low
 budget:
   max_usd: 0.50

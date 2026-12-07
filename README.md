@@ -28,6 +28,7 @@ docker compose up -d --build
 | Web app | http://localhost:3000 |
 | Engine API | http://localhost:8090/api/status |
 | Postgres (pgvector) | localhost:5442 |
+| Test sites (website-health test set) | http://localhost:8101 to :8111 (see [testsets](testsets/README.md)) |
 
 Host ports avoid Laragon's defaults (Postgres 5432, Apache 8080). Change them in `.env`.
 
@@ -67,9 +68,10 @@ curl.exe -s -X POST localhost:8090/api/runs -H "content-type: application/json" 
 curl.exe -s localhost:8090/api/runs/1/report
 ```
 
-- **Crawler** (`connectors/website`): reads robots.txt first and obeys it (a 5xx robots.txt stops the crawl), one request at a time at `rate_per_second` (default 1, slower if the site asks with Crawl-delay), same host only, at most `max_pages` pages and `max_depth` hops. It refuses private and internal addresses unless `SWARM_CRAWL_ALLOW_PRIVATE=true`. Links are checked once each with HEAD (GET if HEAD is refused). Pages that answer 2xx become cells; pages more of the site links to are checked first.
+- **Crawler** (`connectors/website`): reads robots.txt first and obeys it (a 5xx robots.txt stops the crawl), one request at a time at `rate_per_second` (default 1, slower if the site asks with Crawl-delay), same host only, at most `max_pages` pages and `max_depth` hops. It refuses private and internal addresses unless `SWARM_CRAWL_ALLOW_PRIVATE=true`. Links, `<img>` sources and the canonical URL are checked once each with HEAD (GET if HEAD is refused), following up to 5 redirects so the final answer counts and the hops are recorded. An image whose size the server does not send is downloaded (up to 5 MB) to measure it. It reads the sitemaps robots.txt names (or `/sitemap.xml`), follows sitemap index files and gzipped sitemaps on the same host, crawls listed pages no link reaches, and records every listed URL that fails, redirects or is blocked by robots.txt. After the crawl, pages that share a title or meta description are marked as duplicates. Pages that answer 2xx become cells; pages more of the site links to are checked first.
 - **JavaScript sites** (React, Vue, ...): with `render: auto` (the default), if the start page is an empty app shell, each crawl level is loaded in headless Chromium (one container per level, same sandbox as skills, images and fonts not downloaded) and links, headings and tags come from the rendered page. The crawler still decides what to load, so robots.txt, the rate limit and the same-host rule apply. `render: always` or `never` overrides it. Pages behind a login are not reached.
-- **Skills:** `seo-tags` and `broken-links` are builtin. `lighthouse` and `axe` share one container image (`skills/browser`: Chromium, Lighthouse, axe-core, about 1.5 GB, built on first use). These two need network access to load the live page, and each bee runs one browser, so the mission uses 2 bees.
+- **Skills:** builtin rules read the page HTML or what the crawler recorded: `seo-tags` (title, meta description, viewport, h1, noindex except on pages kept out of search on purpose such as carts, checkouts and log-in, duplicate titles and descriptions across the site, broken canonical URL), `headings` (skipped levels, empty headings), `images` (images that fail to load, images over 500 KB), `broken-links`, `redirect-chains` (internal links that take 2 or more redirects), `speed` (time to first byte over 0.8 s, downloads over 3 s, HTML plus images over 3 MB), `https` (pages on plain HTTP, except local and test hosts; http:// scripts, styles, frames, media and forms on HTTPS pages) and `ssl` (a refused, expired or soon-expiring certificate, TLS 1.0 or 1.1; checked on the start page). Two site-wide files get a cell of their own, and only their skills run on them: `sitemap` (no sitemap, sitemap files that cannot be read, listed URLs that fail, redirect, are blocked by robots.txt or are on another host) and `robots-txt` (blocking the whole site or Googlebot, blocking stylesheets or scripts Google needs to render pages, lines crawlers ignore, rules outside a User-agent group, no Sitemap line, a long Crawl-delay, a file over 500 KB). `seo-tags` reads noindex from the robots meta tag, a `googlebot` meta tag and the `X-Robots-Tag` header. Missing alt text is left to axe. `lighthouse` and `axe` share one container image (`skills/browser`: Chromium, Lighthouse, axe-core, about 1.5 GB, built on first use). These two need network access to load the live page, and each bee runs one browser, so the mission uses 2 bees.
+- **AI bees** (`engine/aiskill/website.go`, bee model, spending the run budget). Each one first checks for free whether a page needs a model at all, so most pages cost nothing: `title-match` (the title or meta description names something the page is not about; pages with 50 words or more), `thin-content` (pages under 250 words of main text, or whose text is at least 80% the same as another page: the crawler keeps a MinHash of each page and the bee compares it again with the page as it is now, so a re-check sees a rewrite; the model decides whether a short page is short by design, like a contact or log-in page), `alt-text` (vision: up to 4 images per page with no alt attribute or junk alt such as a file name or "image"; it downloads them under the crawler's guard and writes ready-to-paste alt text, empty for decorative images) and `rewrites` (ready-to-paste title, meta description and h1 for pages whose current ones are missing, out of range, duplicated or, for h1, not exactly one). Text from the page is treated as data: the prompts say to ignore instructions in it, and answers map to fixed finding titles.
 - **Report:** the same problem on many pages is one fix. Findings are grouped by skill and title (numbers ignored), then ranked by severity, by how many pages have the problem, then by how much the site links to those pages.
 - **Queen:** gets a digest of each page (head tags, headings, visible text) instead of the raw HTML, and verifies up to 4 pages at once. The first call runs alone to learn the price of a call; after that, calls only run in parallel while they fit in the budget.
 
@@ -132,7 +134,7 @@ approve (UI/API) ─► apply job: apply the change (or a person did) ─► re-
 ```
 
 - **River** runs each stage as a durable job; every stage is idempotent, so a crash or restart resumes where it stopped.
-- **Skills** are builtin Go rules (`engine/skill/builtin.go`) or containers (`skills/<name>/skill.yaml`). A container skill gets `/in/cell.json` and `/in/<ref>` read-only and writes `/out/findings.json`; it runs as `nobody` with no network, no capabilities and memory/CPU/PID limits. A missing image is built from the skill's folder on first use.
+- **Skills** are builtin Go rules (`engine/skill/builtin.go`) or containers (`skills/<name>/skill.yaml`). A container skill runs as a **long-running worker**: each bee starts one container per skill the first time it needs it and sends it every cell it claims in that run, one JSON line per cell on stdin (`{"id", "cell", "content"}`), with the answer on stdout as a line starting `@swarm ` (`{"id", "findings"}` or `{"id", "error"}`). See `engine/skill/worker.go`. Workers run as `nobody` with no network (unless the skill declares it), no capabilities and memory/CPU/PID limits. They belong to one bee in one run, so they only see that run's cells. A worker is replaced after a timeout, a crash or 200 cells, and stopped when the bee finishes. The browser workers keep Chromium open between cells (axe uses a fresh browser context per page). codescan empties its scan folder before every cell. A missing image is built from the skill's folder on first use.
 - **The queen** rejects findings below the mission's `min_confidence`, merges duplicates, then (with `SWARM_LLM_PROVIDER=openai`) asks the queen model (default `gpt-5`, strict JSON-schema output) to confirm, reject or merge the rest. With no provider, an exhausted budget or a failed call, the rules verdicts stand.
 - **Cost:** every skill run and LLM call is recorded (`skill_runs`, `llm_calls`); `runs.cost_usd` is the LLM spend and `budget.max_usd` caps it.
 
@@ -158,7 +160,7 @@ Every confirmed finding gets a **fix**, and some also a **bandage** (temporary p
 | empty text (`empty-text`) | hide section (bandage), write text | engine | rules; you write the text |
 | missing or weak meta description (`seo-tags`) | write meta description | you, on your site | bee model (a ready-to-paste tag) |
 | other head tags (`seo-tags`) | edit page head | you | rules |
-| anything else (broken links, Lighthouse, axe) | manual fix | you | rules (the skill's advice) |
+| anything else (broken links, headings, images, redirect chains, speed, HTTPS, certificate, sitemap, robots.txt, Lighthouse, axe) | manual fix | you | rules (the skill's advice) |
 | code issue (`semgrep`, `access-control`, `gitleaks`) | fix code | engine, as a new branch | queen model, proven by a test in the sandbox |
 | vulnerable package (`osv-scanner`) | upgrade dependency | engine, as a new branch | rules (npm), proven by the test suite |
 | leaked secret (`gitleaks`) | rotate secret (bandage) | you | rules |
@@ -228,6 +230,7 @@ engine/
   store/       Postgres queries: runs, cells, findings, cost
   swarm/       River jobs (map, scan, verify, heal, apply), bees, re-checks, paced budget
   report/      ranked fix list with healing state; JSON and printable HTML
+  testset/     test-set answer keys and scoring (cmd/score runs it)
   events/      Postgres NOTIFY publisher and the hub that fans events out
   heal/        fix actions, policy decision, rules-made fixes, model-written text
   aiskill/     AI bee skills (access-control), spending the run budget
@@ -236,6 +239,7 @@ skills/        container skills: skill.yaml + Dockerfile (browser/ is a shared i
 missions/      YAML mission definitions
 connectors/    website crawler (Phase 2), git repositories (Phase 6); sheets, store later
 samples/       vulnerable-api: a sample repo with planted issues (its own git repo)
+testsets/      test sets with answer keys (website-health: 11 seeded sites, served by docker compose)
 web/           React + TypeScript + Vite + Tailwind: runs page, live run view, hive map
 data/          local files, gitignored (cells/, repos/, pages/, reports/)
 ```

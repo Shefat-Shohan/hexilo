@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -148,6 +149,7 @@ func (e *Engine) healRun(ctx context.Context, runID int64) error {
 // and are applied at once, so the others are prepared against the content
 // they leave behind.
 func (e *Engine) healCell(ctx context.Context, m *mission.Mission, cellID int64, budget queen.Budget) error {
+	ctx = store.WithCell(ctx, cellID)
 	unlock, err := e.lockCell(ctx, cellID)
 	if err != nil {
 		return err
@@ -433,6 +435,7 @@ func (e *Engine) applyOne(ctx context.Context, m *mission.Mission, f *store.Fix)
 // redone and keep their approval; model-written ones go back for approval.
 // It reports whether the fix can be applied now.
 func (e *Engine) refresh(ctx context.Context, f *store.Fix, cell *store.Cell, current []byte) (bool, error) {
+	ctx = store.WithCell(ctx, cell.ID)
 	finding, err := e.Store.GetFinding(ctx, f.FindingID)
 	if err != nil {
 		return false, err
@@ -480,6 +483,7 @@ type Proof struct {
 // recheck runs the finding's skill on the cell as it is now. For a page that
 // means loading the live page again.
 func (e *Engine) recheck(ctx context.Context, m *mission.Mission, f *store.Fix, cell *store.Cell) error {
+	ctx = store.WithCell(ctx, cell.ID)
 	finding, err := e.Store.GetFinding(ctx, f.FindingID)
 	if err != nil {
 		return err
@@ -489,10 +493,23 @@ func (e *Engine) recheck(ctx context.Context, m *mission.Mission, f *store.Fix, 
 		return fmt.Errorf("skill %q is not installed on this engine", finding.Skill)
 	}
 	target := "the cell's new content"
+	if cell.Type == mission.CellSitemap {
+		if err := e.refetchSitemap(ctx, m, cell, f.ID); err != nil {
+			return fmt.Errorf("could not read the sitemap again: %w", err)
+		}
+		target = cell.Key + " (read again)"
+	}
+	if cell.Type == mission.CellRobots {
+		if err := e.refetchRobots(ctx, m, cell, f.ID); err != nil {
+			return fmt.Errorf("could not read robots.txt again: %w", err)
+		}
+		target = cell.Key + " (read again)"
+	}
 	if cell.Type == "page" {
-		// Links are checked again only when links are the problem: at one
-		// request a second, checking every link would make a re-check slow.
-		if err := e.refetch(ctx, m, cell, f.ID, finding.Skill != "broken-links"); err != nil {
+		// Links are checked again only when what they point at is the
+		// problem: at one request a second, checking every link, image and
+		// canonical URL would make a re-check slow.
+		if err := e.refetch(ctx, m, cell, f.ID, !needsLinkChecks(finding.Skill, finding.Title)); err != nil {
 			return fmt.Errorf("could not load the page again: %w", err)
 		}
 		target = cell.Key + " (loaded again)"
@@ -506,6 +523,7 @@ func (e *Engine) recheck(ctx context.Context, m *mission.Mission, f *store.Fix, 
 		ctx = aiskill.WithBudget(ctx, newPacedBudget(&store.RunBudget{Store: e.Store, RunID: f.RunID, Role: llm.RoleBee, Purpose: "recheck"},
 			run.BudgetUSD, run.CostUSD))
 	}
+	ctx = aiskill.WithImageFetcher(ctx, e.fetchImage)
 	if cell.Type == "file" {
 		target = cell.Key + " as changed by the fix"
 	}
@@ -562,6 +580,7 @@ func (e *Engine) refetch(ctx context.Context, m *mission.Mission, cell *store.Ce
 		CheckExternal: m.Source.CheckExternal == nil || *m.Source.CheckExternal,
 		MaxLinkChecks: m.Source.MaxLinkChecks,
 		SkipLinks:     skipLinks,
+		SkipSitemap:   true,
 		AllowPrivate:  e.CrawlAllowPrivate,
 		Render:        m.Source.Render,
 		Renderer:      e.Renderer,
@@ -584,12 +603,16 @@ func (e *Engine) refetch(ctx context.Context, m *mission.Mission, cell *store.Ce
 	fields := map[string]any{
 		"status": p.Status, "fetch_ms": p.FetchMS, "bytes": len(p.HTML), "title": p.Title, "rendered": p.Rendered,
 	}
+	for k, v := range pageFacts(p) {
+		fields[k] = v
+	}
+	if _, had := cell.Context["tls"]; had && res.TLS != nil {
+		fields["tls"] = res.TLS
+	}
 	if !skipLinks {
-		bad := make([]any, 0, len(p.BadLinks))
-		for _, b := range p.BadLinks {
-			bad = append(bad, map[string]any{"url": b.URL, "status": b.Status, "error": b.Error, "internal": b.Internal})
+		for k, v := range linkFields(p) {
+			fields[k] = v
 		}
-		fields["links_total"], fields["links_checked"], fields["bad_links"] = len(p.Links), p.Checked, bad
 	}
 	patch, err := jsonRoundTrip(fields)
 	if err != nil {
@@ -603,4 +626,78 @@ func (e *Engine) refetch(ctx context.Context, m *mission.Mission, cell *store.Ce
 		cell.Context[k] = v
 	}
 	return nil
+}
+
+// refetchSitemap reads the site's sitemaps again, checks the URLs they
+// list, and points the cell at the new result.
+func (e *Engine) refetchSitemap(ctx context.Context, m *mission.Mission, cell *store.Cell, fixID int64) error {
+	if err := e.hostAllowed(cell.Key); err != nil {
+		return err
+	}
+	sm, err := website.ReadSitemap(ctx, website.Config{
+		StartURL:      cell.Key,
+		RatePerSecond: m.Source.RatePerSecond,
+		AllowPrivate:  e.CrawlAllowPrivate,
+	})
+	if err != nil {
+		return err
+	}
+	c, err := e.sitemapCell(ctx, cell.RunID, sm, fmt.Sprintf("sitemaps/run_%d/cell_%d.check%d.xml", cell.RunID, cell.ID, fixID))
+	if err != nil {
+		return err
+	}
+	if err := e.Store.SetCellContent(ctx, cell.ID, c.Ref, c.Context); err != nil {
+		return err
+	}
+	cell.Ref = c.Ref
+	for k, v := range c.Context {
+		cell.Context[k] = v
+	}
+	return nil
+}
+
+// refetchRobots reads robots.txt again, with the start page for its
+// stylesheets and scripts, and points the cell at the new result.
+func (e *Engine) refetchRobots(ctx context.Context, m *mission.Mission, cell *store.Cell, fixID int64) error {
+	if err := e.hostAllowed(cell.Key); err != nil {
+		return err
+	}
+	u, err := url.Parse(cell.Key)
+	if err != nil {
+		return err
+	}
+	res, err := website.Crawl(ctx, website.Config{
+		StartURL: u.Scheme + "://" + u.Host + "/", MaxPages: 1, RatePerSecond: m.Source.RatePerSecond,
+		SkipLinks: true, SkipSitemap: true, AllowPrivate: e.CrawlAllowPrivate, Render: website.RenderNever,
+	})
+	if err != nil {
+		return err
+	}
+	if res.Robots == nil {
+		return errors.New("robots.txt was not read")
+	}
+	c, err := e.robotsCell(ctx, res.Robots, fmt.Sprintf("sitemaps/run_%d/cell_%d.check%d.txt", cell.RunID, cell.ID, fixID))
+	if err != nil {
+		return err
+	}
+	if err := e.Store.SetCellContent(ctx, cell.ID, c.Ref, c.Context); err != nil {
+		return err
+	}
+	cell.Ref = c.Ref
+	for k, v := range c.Context {
+		cell.Context[k] = v
+	}
+	return nil
+}
+
+// needsLinkChecks reports whether re-checking a finding needs the page's
+// links, images or canonical URL checked again.
+func needsLinkChecks(skillName, title string) bool {
+	switch skillName {
+	case "broken-links", "redirect-chains", "images":
+		return true
+	case "seo-tags":
+		return strings.Contains(strings.ToLower(title), "canonical")
+	}
+	return false
 }

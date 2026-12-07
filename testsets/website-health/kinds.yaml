@@ -1,0 +1,240 @@
+# Issue kinds planted in the website-health test set, and how a finding is
+# matched to one. answers.yaml refers to these names.
+#
+#   category  the plan's bee category (v0.6 Phase 1: http-status, links,
+#             meta-tags, headings, images; Phase 2: site,
+#             performance, content)
+#   phase     the v0.6 phase whose "Done when" counts this kind
+#   match     findings that count as finding this issue: the skill that
+#             reported it and a case-insensitive regex on its title.
+#             Empty = no bee detects it yet (it counts as missed).
+#
+# When a bee is added or a finding title changes, update `match` here, never
+# the answer key.
+
+kinds:
+  # http-status
+  redirect-chain:
+    category: http-status
+    phase: 1
+    description: An internal link goes through two or more redirects before it reaches the page
+    match:
+      - { skill: redirect-chains, title: 'go through 2 or more redirects' }
+  linked-page-server-error:
+    category: http-status
+    phase: 1
+    description: An internal link points at a page that answers 5xx
+    match:
+      - { skill: broken-links, title: 'link\(s\) on this page fail or time out' }
+
+  # links
+  broken-internal-link:
+    category: links
+    phase: 1
+    description: A link to a page on the same site answers 404
+    match:
+      - { skill: broken-links, title: 'link\(s\) on this page return 404' }
+  broken-external-link:
+    category: links
+    phase: 1
+    description: A link to another site does not resolve or fails
+    match:
+      - { skill: broken-links, title: 'link\(s\) on this page fail or time out' }
+
+  # meta-tags
+  missing-title:
+    category: meta-tags
+    phase: 1
+    description: The page has no <title>
+    match:
+      - { skill: seo-tags, title: '^Page has no title' }
+      - { skill: axe, title: 'Documents must have .?title.? element' }
+  title-too-long:
+    category: meta-tags
+    phase: 1
+    description: The title is over 60 characters
+    match:
+      - { skill: seo-tags, title: '^Title is too long' }
+  title-too-short:
+    category: meta-tags
+    phase: 1
+    description: The title is under 10 characters
+    match:
+      - { skill: seo-tags, title: '^Title is very short' }
+  multiple-titles:
+    category: meta-tags
+    phase: 1
+    description: The page has more than one <title>
+    match:
+      - { skill: seo-tags, title: '^Page has \d+ title tags' }
+  missing-meta-description:
+    category: meta-tags
+    phase: 1
+    description: The page has no meta description, or an empty one
+    match:
+      - { skill: seo-tags, title: '^Page has (no|an empty) meta description' }
+  meta-description-too-long:
+    category: meta-tags
+    phase: 1
+    description: The meta description is over 160 characters
+    match:
+      - { skill: seo-tags, title: '^Meta description is too long' }
+  meta-description-too-short:
+    category: meta-tags
+    phase: 1
+    description: The meta description is under 50 characters
+    match:
+      - { skill: seo-tags, title: '^Meta description is very short' }
+  missing-viewport:
+    category: meta-tags
+    phase: 1
+    description: No mobile viewport meta tag
+    match:
+      - { skill: seo-tags, title: '^No mobile viewport tag' }
+  noindex:
+    category: meta-tags
+    phase: 1
+    description: A page that should be in search results carries noindex
+    match:
+      - { skill: seo-tags, title: 'not to index' }
+  duplicate-title:
+    category: meta-tags
+    phase: 1
+    description: Two or more pages share the same title
+    match:
+      - { skill: seo-tags, title: '^Title is the same on' }
+  duplicate-meta-description:
+    category: meta-tags
+    phase: 1
+    description: Two or more pages share the same meta description
+    match:
+      - { skill: seo-tags, title: '^Meta description is the same on' }
+  canonical-broken:
+    category: meta-tags
+    phase: 1
+    description: The canonical URL points at a page that does not exist
+    match:
+      - { skill: seo-tags, title: '^Canonical URL is broken' }
+      - { skill: lighthouse, title: 'rel=canonical' }
+
+  # headings
+  missing-h1:
+    category: headings
+    phase: 1
+    description: The page has no h1
+    match:
+      - { skill: seo-tags, title: '^Page has no h1' }
+  multiple-h1:
+    category: headings
+    phase: 1
+    description: The page has more than one h1
+    match:
+      - { skill: seo-tags, title: '^Page has \d+ h1 headings' }
+  skipped-heading-level:
+    category: headings
+    phase: 1
+    description: A heading level is skipped (h1 followed by h3)
+    match:
+      - { skill: headings, title: '^Heading levels are skipped' }
+  empty-heading:
+    category: headings
+    phase: 1
+    description: A heading has no text
+    match:
+      - { skill: headings, title: 'empty heading' }
+
+  # images
+  missing-alt:
+    category: images
+    phase: 1
+    description: A content image has no alt attribute
+    match:
+      - { skill: axe, title: 'Images must have alternate text|Images must have alternative text' }
+      - { skill: alt-text, title: '^Suggested alt text for' }
+  broken-image:
+    category: images
+    phase: 1
+    description: An <img> source answers 404
+    match:
+      - { skill: images, title: 'image\(s\) on this page fail to load' }
+  oversized-image:
+    category: images
+    phase: 1
+    description: A 2000x1250 PNG photo (about 1.7 MB) is shown 320 px wide
+    match:
+      - { skill: images, title: 'image\(s\) over' }
+      - { skill: lighthouse, title: 'Properly size images|Efficiently encode images|Serve images in next-gen formats' }
+
+  # site (whole-site checks, Phase 2)
+  sitemap-broken-url:
+    category: site
+    phase: 2
+    description: sitemap.xml lists a URL that answers 404
+    match:
+      - { skill: sitemap, title: 'URL\(s\) in the sitemap answer with an error' }
+
+  # performance (Phase 2)
+  slow-response:
+    category: performance
+    phase: 2
+    description: The server is slow to answer, or the page takes seconds to download
+    match:
+      - { skill: speed, title: '^(Server is slow to answer|Page takes [0-9.]+ s to download)' }
+  page-too-heavy:
+    category: performance
+    phase: 2
+    description: HTML and images add up to more than 3 MB
+    match:
+      - { skill: speed, title: '^Page (weight is|HTML is heavy)' }
+
+  # robots.txt (Phase 2, site)
+  robots-blocks-assets:
+    category: site
+    phase: 2
+    description: robots.txt stops Google fetching stylesheets or scripts the pages use
+    match:
+      - { skill: robots-txt, title: 'stylesheet\(s\) or script\(s\) Google needs' }
+  robots-invalid-line:
+    category: site
+    phase: 2
+    description: robots.txt has a line crawlers ignore (a misspelled directive)
+    match:
+      - { skill: robots-txt, title: 'line\(s\) crawlers ignore|outside any User-agent group' }
+  robots-no-sitemap:
+    category: site
+    phase: 2
+    description: robots.txt has no Sitemap line
+    match:
+      - { skill: robots-txt, title: 'does not name the sitemap' }
+
+  # content (Phase 2 AI bees)
+  title-mismatch:
+    category: content
+    phase: 2
+    description: The <title> names something the page is not about (left over from another page or a template)
+    match:
+      - { skill: title-match, title: '^Title does not match the page content' }
+  description-mismatch:
+    category: content
+    phase: 2
+    description: The meta description describes something the page is not about
+    match:
+      - { skill: title-match, title: '^Meta description does not match the page content' }
+  thin-content:
+    category: content
+    phase: 2
+    description: A page meant to rank in search has only a sentence or two of text
+    match:
+      - { skill: thin-content, title: '^Page has thin content' }
+  near-duplicate-content:
+    category: content
+    phase: 2
+    description: Two pages carry nearly the same text and compete for the same searches
+    match:
+      - { skill: thin-content, title: '^Page content is nearly the same as another page' }
+  poor-alt-text:
+    category: images
+    phase: 2
+    description: An image's alt text is a file name or a word like "image" instead of a description
+    match:
+      - { skill: alt-text, title: 'alt text that does not describe the image' }

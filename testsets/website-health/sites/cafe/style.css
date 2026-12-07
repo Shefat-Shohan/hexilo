@@ -1,0 +1,5 @@
+body { font-family: Georgia, serif; color: #1f1f1f; background: #fffdf8; max-width: 760px; margin: 0 auto; padding: 16px; line-height: 1.6; }
+nav a { margin-right: 12px; color: #6b3a12; }
+a { color: #6b3a12; }
+img { max-width: 100%; height: auto; }
+footer { margin-top: 40px; font-size: 14px; color: #444; }

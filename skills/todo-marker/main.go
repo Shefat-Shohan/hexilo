@@ -1,6 +1,6 @@
-// todo-marker is a sample container skill. It follows the skill contract:
-// read /in/cell.json and the cell's content at /in/<ref>, write
-// /out/findings.json. It flags TODO/FIXME/XXX markers left in text.
+// todo-marker is a sample container skill. It runs as a long-running worker
+// (engine/skill/worker.go): one cell per stdin line, one "@swarm" response
+// per stdout line, until stdin closes. It flags TODO/FIXME/XXX markers.
 //
 // Upper-case markers are reported with high confidence. A lower-case "todo"
 // is often just a word, so it is reported with low confidence: the queen's
@@ -8,10 +8,11 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
-	"path"
 	"regexp"
 	"strings"
 )
@@ -38,26 +39,38 @@ var (
 )
 
 func main() {
-	if err := run(); err != nil {
+	if err := serve(os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "todo-marker:", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	raw, err := os.ReadFile("/in/cell.json")
-	if err != nil {
-		return err
+// serve is the worker contract: one JSON request per stdin line, one
+// "@swarm "-prefixed JSON response per stdout line, until stdin closes.
+func serve(in io.Reader, out io.Writer) error {
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 64<<10), 64<<20)
+	for sc.Scan() {
+		var req struct {
+			ID      int64  `json:"id"`
+			Cell    cell   `json:"cell"`
+			Content []byte `json:"content"`
+		}
+		resp := map[string]any{}
+		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
+			resp["id"], resp["error"] = -1, "bad request: "+err.Error()
+		} else {
+			resp["id"], resp["findings"] = req.ID, check(req.Content)
+		}
+		b, _ := json.Marshal(resp)
+		if _, err := fmt.Fprintf(out, "@swarm %s\n", b); err != nil {
+			return err
+		}
 	}
-	var c cell
-	if err := json.Unmarshal(raw, &c); err != nil {
-		return fmt.Errorf("parse cell.json: %w", err)
-	}
-	content, err := os.ReadFile(path.Join("/in", c.Ref))
-	if err != nil {
-		return err
-	}
+	return sc.Err()
+}
 
+func check(content []byte) []finding {
 	var strongHits, weakHits []string
 	for n, line := range strings.Split(string(content), "\n") {
 		if strong.MatchString(line) {
@@ -86,9 +99,5 @@ func run() error {
 			Confidence:   0.35,
 		})
 	}
-	out, err := json.Marshal(findings)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile("/out/findings.json", out, 0o644)
+	return findings
 }

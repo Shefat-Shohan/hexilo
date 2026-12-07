@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+# Keep drafts out of search
+Dissallow: /drafts/
+
+Sitemap: __ORIGIN__/sitemap.xml

@@ -107,7 +107,7 @@ func (c *crawler) render(ctx context.Context, pages []*Page) bool {
 			html = html[:c.cfg.MaxBodyBytes]
 		}
 		p.HTML = html
-		p.Links, p.Title = extract(html, mustParse(final))
+		p.apply(extract(html, mustParse(final)))
 		p.Rendered = true
 	}
 	return true

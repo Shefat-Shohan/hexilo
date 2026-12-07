@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +13,6 @@ import (
 	"os/exec"
 	"path"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -94,32 +92,8 @@ func (d *DockerRunner) ensure(ctx context.Context, label, image, buildDir string
 	return nil
 }
 
-// Run executes one skill on one cell. ctx carries the hard timeout.
-func (d *DockerRunner) Run(ctx context.Context, s *Skill, cell Cell, content []byte) ([]Finding, error) {
-	if err := d.EnsureImage(ctx, s); err != nil {
-		return nil, err
-	}
-	input, err := inputArchive(cell, content)
-	if err != nil {
-		return nil, err
-	}
-	out, err := d.exec(ctx, ContainerSpec{
-		Label: s.Name, Image: s.Image, Command: s.Command, Network: s.Network,
-		Memory: s.Memory, CPUs: s.CPUs, PIDs: s.PIDs, Timeout: s.Timeout,
-	}, input, "/out/findings.json", maxOutputBytes)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := firstFile(bytes.NewReader(out), maxOutputBytes)
-	if err != nil {
-		return nil, fmt.Errorf("skill %s: read output: %w", s.Name, err)
-	}
-	var findings []Finding
-	if err := json.Unmarshal(raw, &findings); err != nil {
-		return nil, fmt.Errorf("skill %s: findings.json is not a JSON array of findings: %w", s.Name, err)
-	}
-	return findings, nil
-}
+// Container skills run as long-running workers (worker.go). Exec below is
+// for one-off container jobs (crawl rendering, screenshots, test sandboxes).
 
 // ContainerSpec describes one sandboxed container run.
 type ContainerSpec struct {
@@ -156,30 +130,7 @@ func (d *DockerRunner) Exec(ctx context.Context, spec ContainerSpec, files map[s
 // timeout, and returns `docker cp` of outPath as a tar archive.
 func (d *DockerRunner) exec(ctx context.Context, spec ContainerSpec, input []byte, outPath string, maxBytes int64) ([]byte, error) {
 	name := "swarm-skill-" + spec.Label + "-" + randomID()
-	pids := spec.PIDs
-	if pids <= 0 {
-		pids = 128 // 0 would mean unlimited to docker
-	}
-	memory, cpus := spec.Memory, spec.CPUs
-	if memory == "" {
-		memory = "256m"
-	}
-	if cpus == "" {
-		cpus = "1"
-	}
-
-	args := []string{"create", "--name", name,
-		"--user", fmt.Sprintf("%d:%d", skillUID, skillUID),
-		"--cap-drop", "ALL",
-		"--security-opt", "no-new-privileges",
-		"--memory", memory,
-		"--cpus", cpus,
-		"--pids-limit", strconv.Itoa(pids),
-		"--label", "swarm.skill=" + spec.Label,
-	}
-	if !spec.Network {
-		args = append(args, "--network", "none")
-	}
+	args := append([]string{"create", "--name", name}, sandboxArgs(spec)...)
 	args = append(args, spec.Image)
 	args = append(args, spec.Command...)
 	if out, err := exec.CommandContext(ctx, d.bin(), args...).CombinedOutput(); err != nil {
@@ -223,22 +174,6 @@ func (d *DockerRunner) exec(ctx context.Context, spec ContainerSpec, input []byt
 		return nil, fmt.Errorf("skill %s: no %s: %v: %s", spec.Label, outPath, err, tail(cpErr.Bytes()))
 	}
 	return out.Bytes(), nil
-}
-
-// inputArchive builds the skill input: in/cell.json and in/<ref>.
-func inputArchive(cell Cell, content []byte) ([]byte, error) {
-	cellJSON, err := json.Marshal(cell)
-	if err != nil {
-		return nil, err
-	}
-	files := map[string][]byte{"cell.json": cellJSON}
-	if cell.Ref != "" {
-		if err := ValidateRef(cell.Ref); err != nil {
-			return nil, err
-		}
-		files[cell.Ref] = content
-	}
-	return archive(files)
 }
 
 // archive builds the tar copied to "/": in/ (root, read-only) holding files
@@ -300,26 +235,6 @@ func ValidateRef(ref string) error {
 		return fmt.Errorf("skill: invalid ref %q", ref)
 	}
 	return nil
-}
-
-func firstFile(r io.Reader, limit int64) ([]byte, error) {
-	tr := tar.NewReader(r)
-	for {
-		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return nil, errors.New("archive is empty")
-		}
-		if err != nil {
-			return nil, err
-		}
-		if h.Typeflag != tar.TypeReg {
-			continue
-		}
-		if h.Size > limit {
-			return nil, fmt.Errorf("%s is %d bytes, limit %d", h.Name, h.Size, limit)
-		}
-		return io.ReadAll(io.LimitReader(tr, limit))
-	}
 }
 
 // readDir reads every regular file of a `docker cp <dir>/. -` archive,

@@ -103,3 +103,15 @@ func TestSEOTagsJavaScriptApp(t *testing.T) {
 		t.Fatalf("evidence: %q", ev)
 	}
 }
+
+func TestSEOTagsEmptyDescription(t *testing.T) {
+	page := []byte(`<html><head><meta name="viewport" content="width=device-width"><title>Celebration cakes | Bakery</title>
+		<meta name="description" content=""></head><body><h1>Cakes</h1></body></html>`)
+	got, err := seoTags(context.Background(), Cell{Context: map[string]any{"status": 200.0}}, page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(titles(got), "|") != "Page has an empty meta description" || got[0].Evidence[0] != `<meta name="description" content="">` {
+		t.Fatalf("got %+v", got)
+	}
+}

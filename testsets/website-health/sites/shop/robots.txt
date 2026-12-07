@@ -1,0 +1,4 @@
+User-agent: *
+Disallow: /checkout/
+
+Sitemap: __ORIGIN__/sitemap.xml

@@ -10,7 +10,7 @@
 // starved.
 import lighthouse from 'lighthouse';
 import * as chromeLauncher from 'chrome-launcher';
-import { CHROME_FLAGS, CHROME_PATH, clip, main, readCell, writeFindings } from './common.mjs';
+import { CHROME_FLAGS, CHROME_PATH, cellUrl, clip, serve } from './common.mjs';
 
 // Covered by the seo-tags builtin (title, description, viewport, noindex) or
 // by the crawler (status codes): skipped here so the queen doesn't merge duplicates.
@@ -44,22 +44,27 @@ function describeItem(it) {
 const level = (v, [warn, poor]) => (v > poor ? 2 : v > warn ? 1 : 0);
 const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
 
-main('lighthouse', async () => {
-  const { url } = readCell();
-  const chrome = await chromeLauncher.launch({ chromePath: CHROME_PATH, chromeFlags: CHROME_FLAGS, logLevel: 'silent' });
-  let lhr;
-  try {
-    const result = await lighthouse(url, {
-      port: chrome.port,
-      output: 'json',
-      logLevel: 'error',
-      onlyCategories: ['performance', 'seo'],
-      maxWaitForLoad: 45000,
-    });
-    lhr = result?.lhr;
-  } finally {
-    await chrome.kill();
+// One Chrome for all the cells this worker is sent; Lighthouse resets the
+// page's storage before each run. A Chrome that died is started again.
+let chrome;
+async function getChrome() {
+  if (!chrome || (chrome.process && chrome.process.exitCode !== null)) {
+    chrome = await chromeLauncher.launch({ chromePath: CHROME_PATH, chromeFlags: CHROME_FLAGS, logLevel: 'silent' });
   }
+  return chrome;
+}
+
+serve('lighthouse', async (cell) => {
+  const url = cellUrl(cell);
+  const { port } = await getChrome();
+  const result = await lighthouse(url, {
+    port,
+    output: 'json',
+    logLevel: 'error',
+    onlyCategories: ['performance', 'seo'],
+    maxWaitForLoad: 45000,
+  });
+  const lhr = result?.lhr;
   if (!lhr) throw new Error('lighthouse returned no result');
   if (lhr.runtimeError) throw new Error(`lighthouse: ${lhr.runtimeError.code}: ${lhr.runtimeError.message}`);
 
@@ -140,5 +145,5 @@ main('lighthouse', async () => {
     });
   }
 
-  writeFindings(findings);
+  return findings;
 });

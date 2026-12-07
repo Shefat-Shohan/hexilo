@@ -575,16 +575,20 @@ func (s *Store) ListCellFindings(ctx context.Context, runID, cellID int64) ([]Fi
 
 // Summary aggregates a run for the API and reports.
 type Summary struct {
-	Cells          map[string]int `json:"cells"`
-	Findings       map[string]int `json:"findings"`
-	SkillRuns      int            `json:"skill_runs"`
-	SkillErrors    int            `json:"skill_errors"`
-	SkillSeconds   float64        `json:"skill_seconds"`
-	LLMCalls       int            `json:"llm_calls"`
-	InputTokens    int64          `json:"input_tokens"`
-	OutputTokens   int64          `json:"output_tokens"`
-	CacheReadTok   int64          `json:"cache_read_tokens"`
-	LLMCostUSD     float64        `json:"llm_cost_usd"`
+	Cells        map[string]int `json:"cells"`
+	Findings     map[string]int `json:"findings"`
+	SkillRuns    int            `json:"skill_runs"`
+	SkillErrors  int            `json:"skill_errors"`
+	SkillSeconds float64        `json:"skill_seconds"`
+	LLMCalls     int            `json:"llm_calls"`
+	InputTokens  int64          `json:"input_tokens"`
+	OutputTokens int64          `json:"output_tokens"`
+	CacheReadTok int64          `json:"cache_read_tokens"`
+	LLMCostUSD   float64        `json:"llm_cost_usd"`
+	// LLM spend charged to cells; run-level calls (checkpoints, chat) are in
+	// LLMCostUSD only. Average per page = CellCostUSD / pages.
+	CellCostUSD    float64        `json:"cell_cost_usd"`
+	MaxCellCostUSD float64        `json:"max_cell_cost_usd"`
 	ConfirmedBySev map[string]int `json:"confirmed_by_severity"`
 	Fixes          map[string]int `json:"fixes"` // fixes (not bandages) by state
 	// The queen's broadcast version, and escalations by state.
@@ -625,6 +629,12 @@ func (s *Store) RunSummary(ctx context.Context, runID int64) (*Summary, error) {
 	if err != nil {
 		return nil, err
 	}
+	err = s.Pool.QueryRow(ctx, `SELECT COALESCE(sum(c), 0)::float8, COALESCE(max(c), 0)::float8 FROM
+		(SELECT sum(cost_usd) AS c FROM llm_calls WHERE run_id = $1 AND cell_id IS NOT NULL GROUP BY cell_id) t`, runID).
+		Scan(&sum.CellCostUSD, &sum.MaxCellCostUSD)
+	if err != nil {
+		return nil, err
+	}
 	return &sum, nil
 }
 
@@ -647,6 +657,49 @@ func countBy(ctx context.Context, q Querier, sql string, args ...any) (map[strin
 }
 
 // ---------- budget and cost ----------
+
+type cellKey struct{}
+
+// WithCell marks ctx as working on one cell: LLM calls recorded under it
+// are charged to that cell as well as the run.
+func WithCell(ctx context.Context, cellID int64) context.Context {
+	return context.WithValue(ctx, cellKey{}, cellID)
+}
+
+// CellFrom returns the cell set by WithCell, or 0.
+func CellFrom(ctx context.Context) int64 {
+	id, _ := ctx.Value(cellKey{}).(int64)
+	return id
+}
+
+// CellCost is the LLM spend charged to one cell.
+type CellCost struct {
+	CellID  int64   `json:"cell_id"`
+	Key     string  `json:"key"`
+	Calls   int     `json:"calls"`
+	CostUSD float64 `json:"cost_usd"`
+}
+
+// CellCosts returns LLM spend per cell for a run, most expensive first.
+// Cells with no LLM calls are left out.
+func (s *Store) CellCosts(ctx context.Context, runID int64) ([]CellCost, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT l.cell_id, c.key, count(*), COALESCE(sum(l.cost_usd), 0)::float8
+		FROM llm_calls l JOIN cells c ON c.id = l.cell_id
+		WHERE l.run_id = $1 GROUP BY l.cell_id, c.key ORDER BY 4 DESC, 1`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CellCost{}
+	for rows.Next() {
+		var c CellCost
+		if err := rows.Scan(&c.CellID, &c.Key, &c.Calls, &c.CostUSD); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
 
 // RunBudget implements queen.Budget for one run.
 type RunBudget struct {
@@ -689,10 +742,10 @@ func (b *RunBudget) Record(ctx context.Context, c queen.Call) error {
 	}
 	return pgx.BeginFunc(ctx, b.Store.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO llm_calls (run_id, role, purpose, model, input_tokens, output_tokens,
-				cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, error)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''))`,
+				cache_read_tokens, cache_write_tokens, cost_usd, duration_ms, error, cell_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), NULLIF($12, 0))`,
 			b.RunID, string(b.Role), b.Purpose, c.Model, c.Usage.InputTokens, c.Usage.OutputTokens,
-			c.Usage.CacheReadTokens, c.Usage.CacheWriteTokens, cost, c.Duration, errText); err != nil {
+			c.Usage.CacheReadTokens, c.Usage.CacheWriteTokens, cost, c.Duration, errText, CellFrom(ctx)); err != nil {
 			return err
 		}
 		var total float64

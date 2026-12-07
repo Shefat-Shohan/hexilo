@@ -1,0 +1,6 @@
+body { font-family: Arial, sans-serif; color: #1f1f1f; background: #f7f7f7; max-width: 760px; margin: 0 auto; padding: 16px; line-height: 1.6; }
+nav a { margin-right: 12px; color: #a0281e; }
+a { color: #a0281e; }
+img { max-width: 100%; height: auto; }
+footer { margin-top: 40px; font-size: 14px; color: #444; }
+.hidden { display: none; }

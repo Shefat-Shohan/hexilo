@@ -38,6 +38,7 @@ func (fakeRuns) ListCellFindings(context.Context, int64, int64) ([]store.Finding
 	return nil, nil
 }
 func (fakeRuns) ListFixes(context.Context, int64, int64) ([]store.Fix, error) { return nil, nil }
+func (fakeRuns) CellCosts(context.Context, int64) ([]store.CellCost, error)   { return nil, nil }
 func (fakeRuns) RecentLog(context.Context, int64, int) ([]store.LogLine, error) {
 	return []store.LogLine{{ID: 3, Level: "info", Msg: "Hive mapped"}}, nil
 }

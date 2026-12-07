@@ -237,6 +237,27 @@ func TestRunQueenAndBudget(t *testing.T) {
 	if sum.LLMCalls != 2 || sum.InputTokens != 1_000_000 { // the first broadcast + one verify
 		t.Fatalf("llm calls not recorded: %+v", sum)
 	}
+	// The verify call is charged to its cell; the broadcast is run-level.
+	if sum.CellCostUSD < 1.24 || sum.CellCostUSD > 1.26 || sum.MaxCellCostUSD != sum.CellCostUSD {
+		t.Fatalf("cell cost: total %v max %v", sum.CellCostUSD, sum.MaxCellCostUSD)
+	}
+	costs, err := e.Store.CellCosts(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(costs) != 1 || costs[0].Calls != 1 || costs[0].Key == "" {
+		t.Fatalf("cell costs: %+v", costs)
+	}
+}
+
+func TestCellFromContext(t *testing.T) {
+	ctx := context.Background()
+	if store.CellFrom(ctx) != 0 {
+		t.Fatal("no cell should read as 0")
+	}
+	if got := store.CellFrom(store.WithCell(ctx, 42)); got != 42 {
+		t.Fatalf("got %d", got)
+	}
 }
 
 // Many bees, many cells: every cell is claimed exactly once.

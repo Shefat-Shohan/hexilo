@@ -101,8 +101,8 @@ func TestLoadManifests(t *testing.T) {
 	}
 }
 
-func TestInputArchive(t *testing.T) {
-	b, err := inputArchive(Cell{CellID: "1", Ref: "cells/run_1/a.txt"}, []byte("hello"))
+func TestArchive(t *testing.T) {
+	b, err := archive(map[string][]byte{"cell.json": []byte("{}"), "cells/run_1/a.txt": []byte("hello")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestInputArchive(t *testing.T) {
 	if got["out/"].Uid != skillUID || got["in/cell.json"].Uid != 0 || got["in/cells/run_1/a.txt"].Mode != 0o444 {
 		t.Fatal("wrong ownership or mode")
 	}
-	if _, err := inputArchive(Cell{Ref: "../etc/passwd"}, nil); err == nil {
+	if _, err := archive(map[string][]byte{"../etc/passwd": nil}); err == nil {
 		t.Fatal("escaping ref accepted")
 	}
 }

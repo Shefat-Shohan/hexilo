@@ -190,15 +190,95 @@ func TestNormalize(t *testing.T) {
 }
 
 func TestDigest(t *testing.T) {
-	page := []byte(`<html lang="en"><head><title>T</title><meta name="description" content="D"><script>var x=1</script></head>
-		<body><h1>Hello</h1><img src=a.png><img src=b.png alt=""><p>Some   text</p><style>p{}</style></body></html>`)
+	page := []byte(`<html lang="en"><head><title>T</title><meta name="description" content="D"><meta name="robots" content="noindex"><script>var x=1</script></head>
+		<body><h1>Hello</h1><h2>A</h2><h4>B</h4><h3></h3><img src=a.png><img src=b.png alt=""><p>Some   text</p><style>p{}</style></body></html>`)
 	d := Digest(page, 1000)
-	for _, want := range []string{`<html lang="en">`, "<title>T</title>", `<meta description content="D">`, "h1: Hello", "IMAGES: 2 (1 without alt", "Hello Some text"} {
+	for _, want := range []string{`<html lang="en">`, "<title>T</title>", `<meta name="description" content="D">`, `<meta name="robots" content="noindex">`, "h1: Hello", "h4: B", "h3: (empty)", "IMAGES: 2 (1 without alt", "Hello A B Some text"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("digest missing %q:\n%s", want, d)
 		}
 	}
 	if strings.Contains(d, "var x") || strings.Contains(d, "p{}") {
 		t.Errorf("digest leaked script/style:\n%s", d)
+	}
+}
+
+// The crawler records what the Phase 1 page bees need: redirect hops,
+// images with their size, the canonical URL's status, and duplicate titles.
+func TestCrawlRecordsPageChecks(t *testing.T) {
+	big := strings.Repeat("x", 600<<10)
+	page := func(title, body string) string {
+		return `<html><head><title>` + title + `</title></head><body>` + body + `</body></html>`
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(page("Home", `<a href="/a.html">a</a> <a href="/b.html">b</a> <a href="/old">old</a> <a href="/moved">moved</a>
+			<img src="/img/ok.jpg"> <img src="/img/big.png"> <img src="/img/missing.jpg"> <img src="data:image/png;base64,AA==">`)))
+	})
+	html := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte(body))
+		}
+	}
+	mux.HandleFunc("/a.html", html(page("Same title", `<link rel="canonical" href="/gone.html">`)))
+	mux.HandleFunc("/b.html", html(page("Same  title", "")))
+	mux.HandleFunc("/old", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/older", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("/older", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/a.html", http.StatusMovedPermanently)
+	})
+	mux.HandleFunc("/moved", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/nowhere", http.StatusFound) })
+	mux.HandleFunc("/img/ok.jpg", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("jpg")) })
+	mux.HandleFunc("/img/big.png", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Write([]byte(big))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	res, err := Crawl(context.Background(), Config{StartURL: srv.URL, AllowPrivate: true, RatePerSecond: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := byPath(res, srv.URL)
+	if len(res.Pages) != 3 { // /old leads to /a.html, which is not crawled twice
+		t.Fatalf("pages = %v", pages)
+	}
+
+	home := pages["/"]
+	var chain []string
+	for _, r := range home.RedirectedLinks {
+		chain = append(chain, strings.TrimPrefix(r.URL, srv.URL)+":"+strings.TrimPrefix(strings.Join(r.Redirects, ","), srv.URL))
+	}
+	sort.Strings(chain)
+	if len(chain) != 2 || !strings.HasPrefix(chain[1], "/old:/older,") || !strings.HasPrefix(chain[0], "/moved:") {
+		t.Errorf("redirected links = %v", chain)
+	}
+	// A link that redirects to a 404 is broken.
+	if len(home.BadLinks) != 1 || !strings.HasSuffix(home.BadLinks[0].URL, "/moved") || home.BadLinks[0].Status != 404 {
+		t.Errorf("bad links = %+v", home.BadLinks)
+	}
+
+	imgs := map[string]LinkResult{}
+	for _, r := range home.Images {
+		imgs[strings.TrimPrefix(r.URL, srv.URL)] = r
+	}
+	if len(imgs) != 3 || imgs["/img/missing.jpg"].Status != 404 || imgs["/img/big.png"].Bytes != int64(len(big)) {
+		t.Errorf("images = %+v", imgs)
+	}
+
+	a := pages["/a.html"]
+	if a.CanonicalCheck == nil || a.CanonicalCheck.Status != 404 {
+		t.Errorf("canonical check = %+v", a.CanonicalCheck)
+	}
+	if len(a.SameTitle) != 1 || !strings.HasSuffix(a.SameTitle[0], "/b.html") || len(home.SameTitle) != 0 {
+		t.Errorf("same title: a=%v home=%v", a.SameTitle, home.SameTitle)
 	}
 }

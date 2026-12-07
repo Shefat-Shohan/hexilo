@@ -1,6 +1,7 @@
-// Shared helpers for the browser skills. Contract: read /in/cell.json, write
-// /out/findings.json, exit non-zero on failure (the cell is marked error).
-import { readFileSync, writeFileSync } from 'node:fs';
+// Shared helpers for the browser skills. lighthouse and axe run as long-running
+// workers (serve); render and shot are one-off jobs (main): they read /in,
+// write /out and exit non-zero on failure.
+import { createInterface } from 'node:readline';
 
 // Chromium runs inside the skill container, which is the sandbox: the
 // container has no capabilities, a non-root user and resource limits.
@@ -17,17 +18,41 @@ export const CHROME_FLAGS = [
 
 export const CHROME_PATH = process.env.CHROME_PATH || '/usr/bin/chromium';
 
-export function readCell() {
-  const cell = JSON.parse(readFileSync('/in/cell.json', 'utf8'));
+// cellUrl returns the page URL a cell names, refusing anything but http(s).
+export function cellUrl(cell) {
   const url = cell?.context?.url;
   if (typeof url !== 'string') throw new Error('cell.context.url is missing');
   const u = new URL(url);
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error(`refusing ${u.protocol} url`);
-  return { cell, url: u.toString() };
+  return u.toString();
 }
 
-export function writeFindings(findings) {
-  writeFileSync('/out/findings.json', JSON.stringify(findings));
+// serve runs a skill as a long-running worker (engine/skill/worker.go): one
+// JSON request per stdin line ({"id", "cell", "content"}), one response per
+// stdout line prefixed "@swarm ", one cell at a time, until stdin closes.
+// check(cell) returns the cell's findings.
+export function serve(name, check) {
+  // stdout carries only responses: everything libraries log goes to stderr.
+  const write = process.stdout.write.bind(process.stdout);
+  console.log = console.info = console.debug = (...args) => console.error(...args);
+  const respond = (msg) => write(`@swarm ${JSON.stringify(msg)}\n`);
+
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let queue = Promise.resolve();
+  rl.on('line', (line) => {
+    queue = queue.then(async () => {
+      let id = -1;
+      try {
+        const req = JSON.parse(line);
+        id = req.id;
+        respond({ id, findings: await check(req.cell) });
+      } catch (err) {
+        console.error(`${name}: ${err?.stack || err}`);
+        respond({ id, error: String(err?.message || err) });
+      }
+    });
+  });
+  rl.on('close', () => queue.then(() => process.exit(0)));
 }
 
 export function main(name, fn) {

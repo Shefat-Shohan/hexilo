@@ -42,6 +42,7 @@ type Runs interface {
 	ListCellFindings(ctx context.Context, runID, cellID int64) ([]store.Finding, error)
 	RecentLog(ctx context.Context, runID int64, limit int) ([]store.LogLine, error)
 	ListFixes(ctx context.Context, runID, cellID int64) ([]store.Fix, error)
+	CellCosts(ctx context.Context, runID int64) ([]store.CellCost, error)
 }
 
 // Server holds the engine's dependencies for HTTP handlers.
@@ -72,6 +73,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/runs/{id}", s.getRun)
 	mux.HandleFunc("GET /api/runs/{id}/findings", s.listFindings)
 	mux.HandleFunc("GET /api/runs/{id}/cells", s.listCells)
+	mux.HandleFunc("GET /api/runs/{id}/costs", s.listCosts)
 	mux.HandleFunc("GET /api/runs/{id}/report", s.getReport)
 	mux.HandleFunc("GET /api/runs/{id}/events", s.runEvents)
 	mux.HandleFunc("GET /api/runs/{id}/report.html", s.getReportHTML)
@@ -316,4 +318,18 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// listCosts returns LLM spend per page (cell) for a run, most expensive first.
+func (s *Server) listCosts(w http.ResponseWriter, r *http.Request) {
+	id, ok := runID(w, r)
+	if !ok {
+		return
+	}
+	out, err := s.Runs.CellCosts(r.Context(), id)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }

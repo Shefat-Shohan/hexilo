@@ -47,12 +47,27 @@ services:
     # sandbox containers (no network, non-root, limits), never in the engine.
     group_add:
       - "${DOCKER_SOCKET_GID:-0}"
+    # Docker Desktop provides host.docker.internal; this adds it on Linux.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/data
       - ${SWARM_REPOS_DIR:-./samples}:/repos # repositories to check; fix branches are pushed into them
       - /var/run/docker.sock:/var/run/docker.sock
     ports:
       - "127.0.0.1:${ENGINE_PORT:-8090}:8080"
+
+  # Seeded test sites with planted issues (testsets/website-health, plan v0.6
+  # Phase 0). Containers reach them at host.docker.internal:8101-8111; set
+  # SWARM_ALLOWED_HOSTS=host.docker.internal and SWARM_CRAWL_ALLOW_PRIVATE=true.
+  testsites:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    volumes:
+      - ./testsets/website-health/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./testsets/website-health/sites:/sites:ro
+    ports:
+      - "127.0.0.1:8101-8111:8101-8111"
 
   web:
     build: ./web

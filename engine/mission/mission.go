@@ -174,6 +174,27 @@ type Policy struct {
 	AskMe     []string `json:"ask_me,omitempty"`
 }
 
+// Site cells: a website crawl adds one cell per site-wide file it reads,
+// next to the page cells. Their skills run on them alone; page skills never
+// see them. One is made only when a mission skill lists its type.
+const (
+	CellSitemap = "sitemap" // the XML sitemap
+	CellRobots  = "robots"  // robots.txt
+)
+
+// SiteCells are the site cell types, in the order they are made.
+var SiteCells = []string{CellSitemap, CellRobots}
+
+// IsSiteCell reports whether cellType is a site cell type.
+func IsSiteCell(cellType string) bool {
+	for _, t := range SiteCells {
+		if t == cellType {
+			return true
+		}
+	}
+	return false
+}
+
 // SkillLookup reports whether a skill exists and which cell types it accepts.
 type SkillLookup interface {
 	SkillSupports(name, cellType string) (exists, supports bool)
@@ -282,6 +303,12 @@ func checkSemantics(m *Mission, skills SkillLookup) error {
 	if skills != nil {
 		for _, name := range m.Skills {
 			exists, supports := skills.SkillSupports(name, checked)
+			// A website crawl also makes site cells (SiteCells).
+			for _, t := range SiteCells {
+				if exists && !supports && m.Source.Type == "website" {
+					_, supports = skills.SkillSupports(name, t)
+				}
+			}
 			switch {
 			case !exists:
 				errs = append(errs, fmt.Errorf("skills: unknown skill %q", name))

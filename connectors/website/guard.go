@@ -2,6 +2,8 @@ package website
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -26,6 +28,9 @@ func blocked(ip net.IP) bool {
 // newHTTPClient returns a client whose dialer checks every resolved address,
 // so a public hostname that resolves to an internal IP (or a redirect to
 // one) is refused. Redirects are not followed automatically.
+// rootCAs: nil means the system roots. Tests set it to trust httptest servers.
+var rootCAs *x509.CertPool
+
 func newHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
 	dialer := &net.Dialer{
 		Timeout:   10 * time.Second,
@@ -51,6 +56,7 @@ func newHTTPClient(timeout time.Duration, allowPrivate bool) *http.Client {
 		MaxIdleConnsPerHost:   2,
 		IdleConnTimeout:       60 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
+		TLSClientConfig:       &tls.Config{RootCAs: rootCAs},
 		ResponseHeaderTimeout: timeout,
 	}
 	return &http.Client{
