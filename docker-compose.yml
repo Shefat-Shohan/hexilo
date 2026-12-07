@@ -1,0 +1,62 @@
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-swarm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-swarm}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5442}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  engine:
+    build:
+      context: .
+      dockerfile: engine/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SWARM_ENV: ${SWARM_ENV:-development}
+      SWARM_LOG_LEVEL: ${SWARM_LOG_LEVEL:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER:-swarm}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-swarm}?sslmode=disable
+      SWARM_WORKERS: ${SWARM_WORKERS:-10}
+      SWARM_CONTAINER_SKILLS: ${SWARM_CONTAINER_SKILLS:-true}
+      SWARM_LLM_PROVIDER: ${SWARM_LLM_PROVIDER:-none}
+      SWARM_QUEEN_MODEL: ${SWARM_QUEEN_MODEL:-gpt-5}
+      SWARM_BEE_MODEL: ${SWARM_BEE_MODEL:-gpt-5-mini}
+      SWARM_QUEEN_EFFORT: ${SWARM_QUEEN_EFFORT:-}
+      SWARM_MODEL_PRICES: ${SWARM_MODEL_PRICES:-}
+      SWARM_ALLOWED_HOSTS: ${SWARM_ALLOWED_HOSTS:-}
+      SWARM_CRAWL_ALLOW_PRIVATE: ${SWARM_CRAWL_ALLOW_PRIVATE:-false}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+    # Container skills run as sibling containers on the host's Docker daemon.
+    # The socket is root-equivalent on the host: acceptable for our own skills
+    # on a dev machine; customer code moves to a real sandbox in Phase 6.
+    group_add:
+      - "${DOCKER_SOCKET_GID:-0}"
+    volumes:
+      - ./data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "127.0.0.1:${ENGINE_PORT:-8090}:8080"
+
+  web:
+    build: ./web
+    restart: unless-stopped
+    depends_on:
+      - engine
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:80"
+
+volumes:
+  pgdata:

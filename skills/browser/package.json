@@ -1,0 +1,12 @@
+{
+  "name": "swarm-skill-browser",
+  "private": true,
+  "type": "module",
+  "description": "Browser skills for the swarm: Lighthouse (speed, SEO) and axe-core (accessibility).",
+  "dependencies": {
+    "axe-core": "^4.10.0",
+    "chrome-launcher": "^1.1.2",
+    "lighthouse": "^12.2.0",
+    "puppeteer-core": "^23.5.0"
+  }
+}

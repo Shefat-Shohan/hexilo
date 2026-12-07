@@ -1,0 +1,55 @@
+# Dummy end-to-end mission (Phase 1 "done when").
+# Text snippets are the cells. Two builtin rule skills and one container skill
+# check each one; the queen verifies what they report.
+mission: dummy-text
+description: Checks short text snippets for leftover TODO markers, repeated words and empty entries.
+
+source:
+  type: list
+  cells:
+    - key: home-hero
+      content: "Welcome to the the hive. Fast, friendly and fully automatic."
+      context: { traffic: 950 }
+    - key: pricing
+      content: "Plans start at $9 per month.\nTODO: confirm the enterprise price with sales."
+      context: { traffic: 610 }
+    - key: about
+      content: "We are a small team that builds self-healing websites."
+      context: { traffic: 300 }
+    - key: faq
+      content: "Q: Can I cancel any time?\nA: Yes. Add it to your todo list and click Cancel."
+      context: { traffic: 220 }
+    - key: careers
+      content: ""
+      context: { traffic: 40 }
+    - key: blog-launch
+      content: "Our launch post. FIXME add screenshots. We we are excited."
+      context: { traffic: 120 }
+    - key: contact
+      content: "Email us at hello@example.com. We reply within one day."
+      context: { traffic: 180 }
+    - key: terms
+      content: "These terms apply to all plans."
+      context: { traffic: 15 }
+
+cell: text
+priority: traffic          # busy pages get bees first
+skills: [empty-text, double-words, todo-marker]
+bees: 4
+
+budget:
+  max_usd: 0.50            # LLM spend cap for this run
+
+verify:
+  mode: queen              # rules first, then the queen model (falls back to rules without a provider)
+  min_confidence: 0.5
+
+heal:
+  bandage: hide the section if it is empty
+  fix: remove repeated words, rewrite text with leftover markers, ask for text where a section is empty
+
+# Actions: remove repeated word, rewrite text, hide section, write text.
+# Only rules-made changes the engine applies itself can be automatic.
+policy:
+  automatic: [remove repeated word, hide section]
+  ask_me: [rewrite text, write text]

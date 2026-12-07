@@ -1,0 +1,12 @@
+name: lighthouse
+description: Page speed on mobile and SEO checks, measured by Lighthouse in headless Chromium
+runner: container
+image: swarm-skill-browser:dev
+build: ../browser     # shared with the axe skill; built if missing
+command: ["/app/lighthouse.mjs"]
+cell_types: [page]
+timeout: 120s
+network: true         # loads the live page
+memory: 1536m
+cpus: "1"
+pids: 512             # Chromium starts many processes

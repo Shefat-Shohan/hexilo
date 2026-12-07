@@ -1,0 +1,10 @@
+# Local files: crawled pages, cloned repos, reports
+/data/*
+!/data/.gitkeep
+
+.env
+node_modules/
+web/dist/
+*.exe
+/bin/
+.DS_Store

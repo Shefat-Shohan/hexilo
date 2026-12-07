@@ -1,0 +1,10 @@
+name: todo-marker
+description: TODO/FIXME/XXX markers left in text
+runner: container
+image: swarm-skill-todo-marker:dev
+build: .            # built automatically if the image is missing
+cell_types: [text]
+timeout: 20s
+network: false
+memory: 64m
+cpus: "0.5"

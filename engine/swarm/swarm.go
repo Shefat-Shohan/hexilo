@@ -1,0 +1,790 @@
+// Package swarm runs missions: a River job per stage (map → scan → verify →
+// heal, see heal.go),
+// with bees inside the scan stage claiming cells from Postgres.
+//
+//	map:    split the hive into cells, store their content, assign demand
+//	scan:   N bees claim the highest-demand pending cell (SKIP LOCKED), run the
+//	        mission's skills on it, and report findings as "suspected"
+//	verify: the queen confirms, rejects or merges each suspected finding,
+//	        within the run's LLM budget; the run is then completed
+//
+// Every stage is idempotent, so River can retry it after a crash.
+package swarm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/url"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"golang.org/x/sync/errgroup"
+
+	"hexilo/connectors/website"
+	"hexilo/engine/heal"
+	"hexilo/engine/llm"
+	"hexilo/engine/mission"
+	"hexilo/engine/queen"
+	"hexilo/engine/report"
+	"hexilo/engine/skill"
+	"hexilo/engine/storage"
+	"hexilo/engine/store"
+)
+
+// ErrUnknownMission is returned by StartRun for a mission that is not loaded.
+var ErrUnknownMission = errors.New("swarm: unknown mission")
+
+// ErrInvalidRun is returned by StartRun when the request cannot run as given
+// (bad URL, host not allowed, URL missing). The message is safe to show.
+var ErrInvalidRun = errors.New("swarm: invalid run")
+
+// maxCellBytes caps how much content a bee loads for one cell.
+const maxCellBytes = 20 << 20
+
+// Engine wires the stores, skills and queen to River.
+type Engine struct {
+	Store    *store.Store
+	Files    storage.Storage
+	Skills   *skill.Registry
+	Exec     *skill.Executor
+	Queen    *queen.Queen
+	Missions map[string]*mission.Mission // read-only after startup
+
+	// Website runs: only hosts on this list may be crawled ("example.com",
+	// "*.example.com", or "*" for any). Empty refuses every website run.
+	// This stands in for ownership verification until Phase 7.
+	AllowedHosts      []string
+	CrawlAllowPrivate bool // allow private/loopback crawl targets (local testing only)
+	// Renderer loads JavaScript-built pages in a browser; nil reads plain HTML only.
+	Renderer website.Renderer
+	// Writer prepares fixes; its model writes text where rules cannot (nil
+	// or no Provider: rules only, and a person writes the rest).
+	Writer *heal.Writer
+
+	river *river.Client[pgx.Tx]
+	host  string
+}
+
+// Start creates the River client and starts processing jobs.
+func (e *Engine) Start(ctx context.Context, pool *pgxpool.Pool, maxWorkers int) error {
+	e.host, _ = os.Hostname()
+	workers := river.NewWorkers()
+	river.AddWorker(workers, &mapWorker{e: e})
+	river.AddWorker(workers, &scanWorker{e: e})
+	river.AddWorker(workers, &verifyWorker{e: e})
+	river.AddWorker(workers, &healWorker{e: e})
+	river.AddWorker(workers, &applyWorker{e: e})
+
+	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
+		Queues:  map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: maxWorkers}},
+		Workers: workers,
+		Logger:  slog.Default(),
+	})
+	if err != nil {
+		return fmt.Errorf("swarm: river client: %w", err)
+	}
+	e.river = client
+	if err := client.Start(ctx); err != nil {
+		return err
+	}
+	e.resumeApplies(ctx)
+	return nil
+}
+
+// Stop waits for running jobs to finish (or ctx to expire).
+func (e *Engine) Stop(ctx context.Context) error {
+	if e.river == nil {
+		return nil
+	}
+	return e.river.Stop(ctx)
+}
+
+// RunRequest starts a run. BudgetUSD < 0 uses the mission's budget; URL
+// overrides a website mission's start URL.
+type RunRequest struct {
+	Mission   string
+	BudgetUSD float64
+	URL       string
+}
+
+// StartRun creates a run for a mission and enqueues its map stage in the
+// same transaction.
+func (e *Engine) StartRun(ctx context.Context, req RunRequest) (int64, error) {
+	m, ok := e.Missions[req.Mission]
+	if !ok {
+		return 0, fmt.Errorf("%w: %q", ErrUnknownMission, req.Mission)
+	}
+	if req.URL != "" {
+		var err error
+		if m, err = m.WithURL(req.URL); err != nil {
+			return 0, fmt.Errorf("%w: %v", ErrInvalidRun, err)
+		}
+	}
+	if m.Source.Type == "website" {
+		if m.Source.URL == "" {
+			return 0, fmt.Errorf("%w: mission %q needs a url", ErrInvalidRun, m.Name)
+		}
+		if err := e.hostAllowed(m.Source.URL); err != nil {
+			return 0, err
+		}
+	}
+	budgetUSD := req.BudgetUSD
+	if budgetUSD < 0 {
+		budgetUSD = m.Budget.MaxUSD
+	}
+	snapshot, err := json.Marshal(m)
+	if err != nil {
+		return 0, err
+	}
+	var runID int64
+	err = pgx.BeginFunc(ctx, e.Store.Pool, func(tx pgx.Tx) error {
+		kind, key := hiveIdentity(m)
+		runID, err = store.CreateRun(ctx, tx, kind, key, m.Name, m.Name, snapshot, budgetUSD)
+		if err != nil {
+			return err
+		}
+		_, err = e.river.InsertTx(ctx, tx, MapArgs{RunID: runID}, nil)
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("swarm: start run: %w", err)
+	}
+	slog.Info("run queued", "run", runID, "mission", m.Name, "budget_usd", budgetUSD)
+	return runID, nil
+}
+
+// MissionList returns the loaded missions sorted by name.
+func (e *Engine) MissionList() []*mission.Mission {
+	out := make([]*mission.Mission, 0, len(e.Missions))
+	for _, m := range e.Missions {
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// hiveIdentity names the hive a mission works on. An inline list belongs to
+// its mission; a website is its origin (scheme + host).
+func hiveIdentity(m *mission.Mission) (kind, key string) {
+	if m.Source.Type == "website" {
+		if u, err := url.Parse(m.Source.URL); err == nil {
+			return "website", strings.ToLower(u.Scheme + "://" + u.Host)
+		}
+	}
+	return m.Source.Type, "mission:" + m.Name
+}
+
+// hostAllowed checks a crawl target against AllowedHosts.
+func (e *Engine) hostAllowed(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%w: bad url", ErrInvalidRun)
+	}
+	if HostAllowed(e.AllowedHosts, u.Hostname()) {
+		return nil
+	}
+	return fmt.Errorf("%w: host %q is not in SWARM_ALLOWED_HOSTS", ErrInvalidRun, u.Hostname())
+}
+
+// HostAllowed reports whether host matches an allowlist entry: an exact
+// host, "*.example.com" (subdomains and example.com itself), or "*".
+func HostAllowed(allowed []string, host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if host == "" {
+		return false
+	}
+	for _, a := range allowed {
+		a = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(a)), ".")
+		switch {
+		case a == "":
+		case a == "*":
+			return true
+		case strings.HasPrefix(a, "*."):
+			base := a[2:]
+			if host == base || strings.HasSuffix(host, "."+base) {
+				return true
+			}
+		case host == a:
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) loadRun(ctx context.Context, runID int64) (*store.Run, *mission.Mission, error) {
+	run, err := e.Store.GetRun(ctx, runID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var m mission.Mission
+	if err := json.Unmarshal(run.Mission, &m); err != nil {
+		return nil, nil, fmt.Errorf("swarm: run %d mission snapshot: %w", runID, err)
+	}
+	return run, &m, nil
+}
+
+// failOnLastAttempt marks the run failed when River will not retry again.
+func (e *Engine) failOnLastAttempt(attempt, maxAttempts int, runID int64, stage string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var snooze *river.JobSnoozeError
+	if errors.As(err, &snooze) {
+		return err
+	}
+	slog.Error("stage failed", "run", runID, "stage", stage, "attempt", attempt, "err", err)
+	if attempt >= maxAttempts {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if ferr := e.Store.FailRun(ctx, runID, fmt.Sprintf("%s: %v", stage, err)); ferr != nil {
+			slog.Error("mark run failed", "run", runID, "err", ferr)
+		}
+		e.Store.Log(ctx, runID, "error", fmt.Sprintf("Run failed in %s: %v", stage, err))
+	} else {
+		e.Store.Log(context.Background(), runID, "warn", fmt.Sprintf("%s hit an error and will retry (attempt %d of %d)", stage, attempt, maxAttempts))
+	}
+	return err
+}
+
+// ---------- map ----------
+
+type MapArgs struct {
+	RunID int64 `json:"run_id"`
+}
+
+func (MapArgs) Kind() string { return "swarm.map" }
+func (MapArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{MaxAttempts: 3, UniqueOpts: river.UniqueOpts{ByArgs: true}}
+}
+
+type mapWorker struct {
+	river.WorkerDefaults[MapArgs]
+	e *Engine
+}
+
+// Timeout: a website crawl is rate-limited, so mapping can take a while.
+func (w *mapWorker) Timeout(*river.Job[MapArgs]) time.Duration { return 2 * time.Hour }
+
+func (w *mapWorker) Work(ctx context.Context, job *river.Job[MapArgs]) error {
+	return w.e.failOnLastAttempt(job.Attempt, job.MaxAttempts, job.Args.RunID, "map", w.e.mapRun(ctx, job.Args.RunID))
+}
+
+func (e *Engine) mapRun(ctx context.Context, runID int64) error {
+	run, m, err := e.loadRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if run.State != store.RunQueued && run.State != store.RunMapping {
+		return nil // already past this stage
+	}
+	if err := store.SetRunState(ctx, e.Store.Pool, runID, store.RunMapping); err != nil {
+		return err
+	}
+	if m.Source.Type == "website" {
+		e.Store.Log(ctx, runID, "info", "Crawling "+m.Source.URL+" (robots.txt first, then politely)")
+	}
+
+	var cells []store.NewCell
+	switch m.Source.Type {
+	case "list":
+		cells, err = e.mapList(ctx, runID, m)
+	case "website":
+		cells, err = e.mapWebsite(ctx, runID, m)
+	default:
+		err = fmt.Errorf("source type %q has no connector yet", m.Source.Type)
+	}
+	var perm *permanentError
+	if errors.As(err, &perm) {
+		// Retrying would not help (robots.txt forbids it, nothing to scan):
+		// fail the run now instead of crawling the site three times.
+		slog.Warn("run cannot be mapped", "run", runID, "err", perm.msg)
+		e.Store.Log(ctx, runID, "error", "Cannot map the hive: "+perm.msg)
+		return e.Store.FailRun(ctx, runID, "map: "+perm.msg)
+	}
+	if err != nil {
+		return err
+	}
+
+	return pgx.BeginFunc(ctx, e.Store.Pool, func(tx pgx.Tx) error {
+		if err := store.InsertCells(ctx, tx, runID, cells); err != nil {
+			return err
+		}
+		if err := store.SetRunState(ctx, tx, runID, store.RunScanning); err != nil {
+			return err
+		}
+		_, err := e.river.InsertTx(ctx, tx, ScanArgs{RunID: runID}, nil)
+		slog.Info("run mapped", "run", runID, "cells", len(cells))
+		if err == nil {
+			err = store.AppendLog(ctx, tx, runID, "info",
+				fmt.Sprintf("Hive mapped: %d cells. %d bees start on the busiest first.", len(cells), m.Bees))
+		}
+		return err
+	})
+}
+
+// permanentError marks a map failure that a retry would repeat.
+type permanentError struct{ msg string }
+
+func (p *permanentError) Error() string { return p.msg }
+
+func (e *Engine) mapList(ctx context.Context, runID int64, m *mission.Mission) ([]store.NewCell, error) {
+	cells := make([]store.NewCell, 0, len(m.Source.Cells))
+	for i, c := range m.Source.Cells {
+		// Keys, not paths: the database stores the storage key.
+		ref := fmt.Sprintf("cells/run_%d/%05d.txt", runID, i+1)
+		if err := e.Files.Put(ctx, ref, strings.NewReader(c.Content)); err != nil {
+			return nil, err
+		}
+		cells = append(cells, store.NewCell{Key: c.Key, Type: m.Cell, Ref: ref, Context: c.Context, Demand: m.Demand(c)})
+	}
+	return cells, nil
+}
+
+// mapWebsite crawls the site; every HTML page that answered 2xx becomes a
+// cell. Broken pages are reported through the pages that link to them.
+func (e *Engine) mapWebsite(ctx context.Context, runID int64, m *mission.Mission) ([]store.NewCell, error) {
+	// Checked again here: the allowlist may have changed since the run was queued.
+	if err := e.hostAllowed(m.Source.URL); err != nil {
+		return nil, &permanentError{strings.TrimPrefix(err.Error(), ErrInvalidRun.Error()+": ")}
+	}
+	cfg := website.Config{
+		StartURL:      m.Source.URL,
+		MaxPages:      m.Source.MaxPages,
+		MaxDepth:      m.Source.MaxDepth,
+		RatePerSecond: m.Source.RatePerSecond,
+		CheckExternal: m.Source.CheckExternal == nil || *m.Source.CheckExternal,
+		MaxLinkChecks: m.Source.MaxLinkChecks,
+		AllowPrivate:  e.CrawlAllowPrivate,
+		Render:        m.Source.Render,
+	}
+	if e.Renderer != nil {
+		cfg.Renderer = e.Renderer
+	}
+	res, err := website.Crawl(ctx, cfg)
+	if errors.Is(err, website.ErrBlockedAddress) {
+		return nil, &permanentError{err.Error()}
+	}
+	if err != nil {
+		return nil, err
+	}
+	slog.Info("site crawled", "run", runID, "url", m.Source.URL, "pages", len(res.Pages),
+		"robots_skipped", res.Skipped, "links_checked", res.LinksChecked, "rendered", res.Rendered, "took", res.Duration.Round(time.Millisecond))
+	how := "plain HTML"
+	if res.Rendered {
+		how = "rendered in a browser (the site is built with JavaScript)"
+	}
+	e.Store.Log(ctx, runID, "info", fmt.Sprintf("Crawled %d pages, %s; %d skipped by robots.txt; %d links checked",
+		len(res.Pages), how, res.Skipped, res.LinksChecked))
+	if res.RenderError != "" {
+		slog.Warn("pages read as plain HTML: browser rendering failed", "run", runID, "err", res.RenderError)
+		e.Store.Log(ctx, runID, "warn", "Browser rendering failed, so pages were read as plain HTML: "+res.RenderError)
+	}
+
+	cells := make([]store.NewCell, 0, len(res.Pages))
+	for _, p := range res.Pages {
+		if p.Status < 200 || p.Status > 299 {
+			continue
+		}
+		ref := fmt.Sprintf("pages/run_%d/%05d.html", runID, len(cells)+1)
+		if err := e.Files.Put(ctx, ref, bytes.NewReader(p.HTML)); err != nil {
+			return nil, err
+		}
+		bad := make([]any, 0, len(p.BadLinks))
+		for _, b := range p.BadLinks {
+			bad = append(bad, map[string]any{"url": b.URL, "status": b.Status, "error": b.Error, "internal": b.Internal})
+		}
+		cctx, err := jsonRoundTrip(map[string]any{
+			"url": p.URL, "status": p.Status, "depth": p.Depth, "inlinks": p.Inlinks,
+			"fetch_ms": p.FetchMS, "bytes": len(p.HTML), "title": p.Title,
+			"links_total": len(p.Links), "links_checked": p.Checked, "bad_links": bad, "rendered": p.Rendered,
+		})
+		if err != nil {
+			return nil, err
+		}
+		demand := float64(p.Inlinks)
+		if m.Priority != "" {
+			demand, _ = cctx[m.Priority].(float64)
+		}
+		cells = append(cells, store.NewCell{Key: p.URL, Type: m.Cell, Ref: ref, Context: cctx, Demand: demand})
+	}
+	if len(cells) == 0 {
+		return nil, &permanentError{fmt.Sprintf("no HTML pages could be fetched from %s", m.Source.URL)}
+	}
+	return cells, nil
+}
+
+// jsonRoundTrip gives context the same JSON types it has when read back.
+func jsonRoundTrip(in map[string]any) (map[string]any, error) {
+	b, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	return out, json.Unmarshal(b, &out)
+}
+
+// ---------- scan ----------
+
+type ScanArgs struct {
+	RunID int64 `json:"run_id"`
+}
+
+func (ScanArgs) Kind() string { return "swarm.scan" }
+func (ScanArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{MaxAttempts: 5, UniqueOpts: river.UniqueOpts{ByArgs: true}}
+}
+
+type scanWorker struct {
+	river.WorkerDefaults[ScanArgs]
+	e *Engine
+}
+
+// Timeout: a scan lasts as long as its cells take.
+func (w *scanWorker) Timeout(*river.Job[ScanArgs]) time.Duration { return 6 * time.Hour }
+
+func (w *scanWorker) Work(ctx context.Context, job *river.Job[ScanArgs]) error {
+	return w.e.failOnLastAttempt(job.Attempt, job.MaxAttempts, job.Args.RunID, "scan", w.e.scanRun(ctx, job.Args.RunID))
+}
+
+// staleClaim is how long a cell may stay claimed before another bee may
+// take it over (the claiming engine probably crashed).
+const staleClaim = 15 * time.Minute
+
+func (e *Engine) scanRun(ctx context.Context, runID int64) error {
+	run, m, err := e.loadRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if run.State != store.RunScanning {
+		return nil
+	}
+	if n, err := e.Store.ResetStaleClaims(ctx, runID, staleClaim); err != nil {
+		return err
+	} else if n > 0 {
+		slog.Warn("recovered stale cell claims", "run", runID, "cells", n)
+	}
+
+	skills := make([]*skill.Skill, 0, len(m.Skills))
+	for _, name := range m.Skills {
+		s, ok := e.Skills.Get(name)
+		if !ok {
+			return fmt.Errorf("skill %q is not installed on this engine", name)
+		}
+		skills = append(skills, s)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < m.Bees; i++ {
+		bee := fmt.Sprintf("%s/run%d/bee%d", e.host, runID, i+1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.bee(ctx, runID, bee, skills)
+		}()
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	counts, err := e.Store.CellCounts(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if left := counts[store.CellPending] + counts[store.CellScanning]; left > 0 {
+		// Another engine is still working (or a bee died): check back later.
+		return river.JobSnooze(15 * time.Second)
+	}
+	return pgx.BeginFunc(ctx, e.Store.Pool, func(tx pgx.Tx) error {
+		if err := store.SetRunState(ctx, tx, runID, store.RunVerifying); err != nil {
+			return err
+		}
+		_, err := e.river.InsertTx(ctx, tx, VerifyArgs{RunID: runID}, nil)
+		slog.Info("run scanned", "run", runID, "cells", counts)
+		if err == nil {
+			err = store.AppendLog(ctx, tx, runID, "info",
+				fmt.Sprintf("Scan done: %d cells with possible issues, %d clean, %d errors. The queen is verifying.",
+					counts[store.CellSuspected], counts[store.CellClean], counts[store.CellError]))
+		}
+		return err
+	})
+}
+
+// bee claims cells until none are left.
+func (e *Engine) bee(ctx context.Context, runID int64, bee string, skills []*skill.Skill) {
+	for ctx.Err() == nil {
+		cell, err := e.Store.ClaimCell(ctx, runID, bee)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Error("claim cell", "bee", bee, "err", err)
+			}
+			return
+		}
+		if cell == nil {
+			return
+		}
+		if err := e.work(ctx, bee, cell, skills); err != nil {
+			slog.Error("cell failed", "bee", bee, "cell", cell.Key, "err", err)
+		}
+	}
+}
+
+// work runs every skill on one cell and stores the results.
+func (e *Engine) work(ctx context.Context, bee string, cell *store.Cell, skills []*skill.Skill) error {
+	content, err := e.readCell(ctx, cell.Ref)
+	if err != nil {
+		return e.completeCell(ctx, cell, bee, store.CellError, err.Error(), nil, nil)
+	}
+
+	var findings []skill.Finding
+	var runs []store.SkillRun
+	var failures []string
+	in := skill.Cell{CellID: strconv.FormatInt(cell.ID, 10), Type: cell.Type, Ref: cell.Ref, Context: cell.Context}
+	for _, s := range skills {
+		start := time.Now()
+		out, err := e.Exec.Run(ctx, s, in, content)
+		if ctx.Err() != nil {
+			// Shutting down: hand the cell back instead of recording a failure.
+			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			return e.Store.ReleaseCell(rctx, cell.ID, bee)
+		}
+		r := store.SkillRun{Skill: s.Name, Bee: bee, Status: "ok", Duration: time.Since(start), Findings: len(out)}
+		if err != nil {
+			r.Status, r.Error = "error", err.Error()
+			if errors.Is(err, skill.ErrTimeout) {
+				r.Status = "timeout"
+			}
+			failures = append(failures, s.Name+": "+err.Error())
+		}
+		runs = append(runs, r)
+		findings = append(findings, out...)
+	}
+
+	state := store.CellClean
+	switch {
+	case len(failures) == len(skills):
+		state = store.CellError
+	case len(findings) > 0:
+		state = store.CellSuspected
+	}
+	return e.completeCell(ctx, cell, bee, state, strings.Join(failures, "; "), findings, runs)
+}
+
+func (e *Engine) completeCell(ctx context.Context, cell *store.Cell, bee, state, errText string, findings []skill.Finding, runs []store.SkillRun) error {
+	if err := e.Store.CompleteCell(ctx, cell, bee, state, errText, findings, runs); err != nil {
+		return err
+	}
+	who := bee[strings.LastIndex(bee, "/")+1:]
+	switch {
+	case state == store.CellError:
+		e.Store.Log(ctx, cell.RunID, "warn", fmt.Sprintf("%s could not check %s: %s", who, shortKey(cell.Key), truncate(errText, 200)))
+	case len(findings) > 0:
+		e.Store.Log(ctx, cell.RunID, "info", fmt.Sprintf("%s found %d possible issue%s on %s", who, len(findings), plural(len(findings)), shortKey(cell.Key)))
+	}
+	return nil
+}
+
+// shortKey shows a page URL as its path.
+func shortKey(key string) string {
+	if u, err := url.Parse(key); err == nil && u.Host != "" {
+		p := u.EscapedPath()
+		if u.RawQuery != "" {
+			p += "?" + u.RawQuery
+		}
+		return p
+	}
+	return key
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}
+
+func (e *Engine) readCell(ctx context.Context, ref string) ([]byte, error) {
+	rc, err := e.Files.Get(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(io.LimitReader(rc, maxCellBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxCellBytes {
+		return nil, fmt.Errorf("cell content exceeds %d bytes", maxCellBytes)
+	}
+	return b, nil
+}
+
+// ---------- verify ----------
+
+type VerifyArgs struct {
+	RunID int64 `json:"run_id"`
+}
+
+func (VerifyArgs) Kind() string { return "swarm.verify" }
+func (VerifyArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{MaxAttempts: 5, UniqueOpts: river.UniqueOpts{ByArgs: true}}
+}
+
+type verifyWorker struct {
+	river.WorkerDefaults[VerifyArgs]
+	e *Engine
+}
+
+func (w *verifyWorker) Timeout(*river.Job[VerifyArgs]) time.Duration { return 2 * time.Hour }
+
+func (w *verifyWorker) Work(ctx context.Context, job *river.Job[VerifyArgs]) error {
+	return w.e.failOnLastAttempt(job.Attempt, job.MaxAttempts, job.Args.RunID, "verify", w.e.verifyRun(ctx, job.Args.RunID))
+}
+
+func (e *Engine) verifyRun(ctx context.Context, runID int64) error {
+	run, m, err := e.loadRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if run.State != store.RunVerifying {
+		return nil
+	}
+	budget := newPacedBudget(&store.RunBudget{
+		Store: e.Store, RunID: runID, Role: llm.RoleQueen, Purpose: "verify",
+		OnUnknownPrice: func(model string) { slog.Warn("no price for model; cost recorded as 0", "model", model) },
+	}, run.BudgetUSD, run.CostUSD)
+
+	// Only cells with unverified findings: a retried job resumes where it stopped.
+	cells, err := e.Store.SuspectedCells(ctx, runID)
+	if err != nil {
+		return err
+	}
+	// Cells are independent, so several are verified at once; pacedBudget
+	// keeps parallel calls inside the run's cap.
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(verifyParallel)
+	for _, c := range cells {
+		g.Go(func() error { return e.verifyCell(gctx, m, c, budget) })
+	}
+	if err := g.Wait(); err != nil {
+		return err
+	}
+
+	slog.Info("run verified", "run", runID, "verified_cells", len(cells))
+	return e.finishVerify(ctx, runID, m)
+}
+
+// verifyParallel is how many cells the queen verifies at once.
+const verifyParallel = 4
+
+// queenTextBytes caps the visible text in a page digest sent to the queen.
+const queenTextBytes = 6000
+
+func (e *Engine) verifyCell(ctx context.Context, m *mission.Mission, c store.Cell, budget queen.Budget) error {
+	found, err := e.Store.SuspectedFindings(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	content, err := e.readCell(ctx, c.Ref)
+	if err != nil {
+		return err
+	}
+	if c.Type == "page" {
+		// The queen judges findings, not markup: a digest of the page (head
+		// tags, headings, visible text) is smaller and easier to reason about.
+		content = []byte(website.Digest(content, queenTextBytes))
+	}
+	qf := make([]queen.Finding, len(found))
+	for i, f := range found {
+		qf[i] = queen.Finding{ID: f.ID, Skill: f.Skill, Severity: f.Severity, Title: f.Title,
+			Evidence: f.Evidence, SuggestedFix: f.SuggestedFix, Confidence: f.Confidence}
+	}
+	verdicts, err := e.Queen.Verify(ctx, m.Verify.Mode, m.Verify.Threshold(),
+		queen.Cell{Key: c.Key, Type: c.Type, Content: content, Context: c.Context}, qf, budget)
+	if err != nil {
+		return err
+	}
+	if err := e.Store.ApplyVerdicts(ctx, c.ID, verdicts); err != nil {
+		return err
+	}
+	n := map[string]int{}
+	by := "rules"
+	for _, v := range verdicts {
+		n[v.Decision]++
+		if strings.HasPrefix(v.By, "queen") {
+			by = "queen"
+		}
+	}
+	msg := fmt.Sprintf("%s on %s: %d confirmed", map[string]string{"queen": "Queen", "rules": "Rules"}[by], shortKey(c.Key), n[queen.Confirm])
+	if n[queen.Reject] > 0 {
+		msg += fmt.Sprintf(", %d rejected as false alarm%s", n[queen.Reject], plural(n[queen.Reject]))
+	}
+	if n[queen.Merge] > 0 {
+		msg += fmt.Sprintf(", %d merged as duplicate%s", n[queen.Merge], plural(n[queen.Merge]))
+	}
+	e.Store.Log(ctx, c.RunID, "info", msg)
+	return nil
+}
+
+// ErrNotReady is returned by Report for a run that has not finished.
+var ErrNotReady = errors.New("swarm: run not finished")
+
+// Report builds the ranked report of a completed run from the database.
+func (e *Engine) Report(ctx context.Context, runID int64) (*report.Report, error) {
+	run, m, err := e.loadRun(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if run.State != store.RunCompleted {
+		return nil, ErrNotReady
+	}
+	cells, err := e.Store.ListCells(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	findings, err := e.Store.ListFindings(ctx, runID, "")
+	if err != nil {
+		return nil, err
+	}
+	fixes, err := e.Store.ListFixes(ctx, runID, 0)
+	if err != nil {
+		return nil, err
+	}
+	return report.Build(run, m.Source.URL, cells, findings, fixes, time.Now()), nil
+}
+
+// ReportKey is where a run's report is saved.
+func ReportKey(runID int64) string { return fmt.Sprintf("reports/run_%d/report.json", runID) }
+
+func (e *Engine) saveReport(ctx context.Context, runID int64) error {
+	r, err := e.Report(ctx, runID)
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return err
+	}
+	return e.Files.Put(ctx, ReportKey(runID), bytes.NewReader(b))
+}

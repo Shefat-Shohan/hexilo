@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://swarm.local/schemas/mission.json",
+  "title": "Swarm mission",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["mission", "source", "cell", "skills"],
+  "properties": {
+    "mission": {
+      "description": "Unique mission name",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "description": { "type": "string", "maxLength": 500 },
+    "source": {
+      "description": "Where the cells come from: an inline list, or a website crawl. Sheet, store and repo connectors come later.",
+      "oneOf": [{ "$ref": "#/$defs/listSource" }, { "$ref": "#/$defs/websiteSource" }]
+    },
+    "cell": {
+      "description": "Cell type, e.g. page, product, file, row, text",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]*$"
+    },
+    "priority": {
+      "description": "Name of a numeric field in each cell's context. Higher values attract bees first (demand).",
+      "type": "string",
+      "minLength": 1
+    },
+    "skills": {
+      "description": "Skill names to run on every cell",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z0-9-]+$" }
+    },
+    "bees": {
+      "description": "Concurrent bees per run",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 256
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_usd": {
+          "description": "LLM spend cap per run. 0 means no cap. Checked before each LLM call.",
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "verify": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "description": "queen: rules then the queen model; rules: deterministic rules only; none: confirm everything",
+          "enum": ["queen", "rules", "none"]
+        },
+        "min_confidence": {
+          "description": "Findings below this confidence are rejected as false alarms by the rules pass",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "heal": {
+      "description": "What healing does, in words (the actions themselves come from the skills; see policy)",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bandage": { "type": "string" },
+        "fix": { "type": "string" }
+      }
+    },
+    "policy": {
+      "description": "Which actions apply automatically; everything else waits for approval. Text written by a model and fixes a person applies always wait.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "automatic": { "type": "array", "items": { "type": "string" } },
+        "ask_me": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+  "$defs": {
+    "websiteSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "website" },
+        "url": {
+          "description": "Start URL. Optional here; a run can supply it. Its host must be in SWARM_ALLOWED_HOSTS.",
+          "type": "string",
+          "pattern": "^https?://[^\\s/]+"
+        },
+        "max_pages": { "type": "integer", "minimum": 1, "maximum": 5000 },
+        "max_depth": { "description": "Link hops from the start URL (0 = default 3)", "type": "integer", "minimum": 0, "maximum": 20 },
+        "rate_per_second": { "description": "Requests per second to the site (robots.txt Crawl-delay can only slow it down)", "type": "number", "minimum": 0.1, "maximum": 10 },
+        "check_external": { "description": "Also check links to other sites", "type": "boolean" },
+        "max_link_checks": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "render": {
+          "description": "Load pages in a browser so JavaScript-built content and links are seen. auto: only when the start page is an empty app shell.",
+          "enum": ["auto", "always", "never"]
+        }
+      }
+    },
+    "listSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "cells"],
+      "properties": {
+        "type": { "const": "list" },
+        "cells": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["content"],
+            "properties": {
+              "key": { "type": "string", "minLength": 1, "maxLength": 500 },
+              "content": { "type": "string" },
+              "context": { "type": "object" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

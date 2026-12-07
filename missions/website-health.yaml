@@ -1,0 +1,28 @@
+mission: website-health
+description: Crawl a site you own and find broken links, SEO tag problems, slow pages and accessibility issues.
+source:
+  type: website
+  # url is given per run (POST /api/runs {"mission": "website-health", "url": "https://your-site"});
+  # its host must be listed in SWARM_ALLOWED_HOSTS.
+  max_pages: 50
+  max_depth: 3
+  rate_per_second: 1
+  check_external: true
+  max_link_checks: 300
+  render: auto # load pages in a browser when the site is built with JavaScript (React, Vue, ...)
+cell: page
+priority: inlinks # pages more of the site links to are checked first
+skills: [seo-tags, broken-links, lighthouse, axe]
+bees: 2 # each bee runs a browser; keeps load on the site low
+budget:
+  max_usd: 0.50
+verify:
+  mode: queen
+  min_confidence: 0.5
+
+heal:
+  fix: a ready-to-paste meta description where one is missing; for the rest, the change to make on your site
+# The engine cannot edit your site: every fix waits for you to apply it and
+# press "I applied it", then a bee loads the page again to prove it is healed.
+policy:
+  ask_me: [write meta description, edit page head, manual fix]

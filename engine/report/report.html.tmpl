@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swarm report · run {{.RunID}} · {{.Mission}}</title>
+<style>
+  :root { --ink: #18181b; --muted: #71717a; --line: #e4e4e7; --soft: #f4f4f5; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: #fff; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 24px 48px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 32px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 14px; margin: 0; }
+  .muted { color: var(--muted); }
+  .meta { color: var(--muted); font-size: 13px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-top: 20px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .card b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .card span { color: var(--muted); font-size: 12px; }
+  .item { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; break-inside: avoid; }
+  .row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .rank { font-family: ui-monospace, monospace; color: var(--muted); width: 2.5em; }
+  .sev { font-size: 11px; font-weight: 600; letter-spacing: .04em; padding: 1px 6px; border-radius: 4px; }
+  .critical, .high { background: #fee2e2; color: #991b1b; }
+  .medium { background: #ffedd5; color: #9a3412; }
+  .low { background: #fef9c3; color: #854d0e; }
+  .info { background: var(--soft); color: #3f3f46; }
+  .skill { font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted); }
+  .right { margin-left: auto; font-size: 12px; color: var(--muted); }
+  .fix { margin: 6px 0 0 2.5em; }
+  ul.occ { margin: 8px 0 0 2.5em; padding: 0; list-style: none; font-size: 12px; }
+  ul.occ li { padding: 3px 0; border-top: 1px dashed var(--line); display: flex; gap: 8px; flex-wrap: wrap; }
+  code, .mono { font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; }
+  .state { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--soft); color: #3f3f46; }
+  .state.healed { background: #d1fae5; color: #065f46; }
+  .state.proposed { background: #e0e7ff; color: #3730a3; }
+  .state.failed { background: #fee2e2; color: #991b1b; }
+  .ev { margin: 6px 0 0; padding: 0; list-style: none; }
+  .ev li { font-family: ui-monospace, monospace; font-size: 11px; color: #52525b; background: var(--soft); border-radius: 4px; padding: 2px 6px; margin-top: 3px; word-break: break-word; }
+  .ok { color: #065f46; }
+  footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
+  @media print {
+    main { padding: 0; max-width: none; }
+    h2 { break-after: avoid; }
+    a { color: inherit; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>{{.Mission}} · run #{{.RunID}}</h1>
+  <div class="meta">
+    {{if .Target}}<span class="mono">{{.Target}}</span> · {{end}}state {{.State}} · generated {{.GeneratedAt.Format "2 Jan 2006 15:04 MST"}} · LLM cost {{usd .CostUSD}}{{if gt .BudgetUSD 0.0}} of {{usd .BudgetUSD}}{{end}}{{if .BudgetExhausted}} (budget reached: the rest was checked by rules only){{end}}
+  </div>
+
+  <div class="cards">
+    <div class="card"><b>{{.Summary.Cells}}</b><span>cells checked</span></div>
+    <div class="card"><b>{{.Summary.Confirmed}}</b><span>confirmed issues on {{.Summary.CellsWithIssue}} cells</span></div>
+    <div class="card"><b>{{.Summary.Fixes}}</b><span>things to fix</span></div>
+    <div class="card"><b class="ok">{{.Summary.Healing.Healed}}</b><span>healed, proven by a re-check</span></div>
+    <div class="card"><b>{{.Summary.Healing.Waiting}}</b><span>fixes waiting for approval</span></div>
+    <div class="card"><b>{{.Summary.Rejected}}</b><span>false alarms rejected</span></div>
+  </div>
+  {{with .Summary.Healing}}{{if or .Failed .Declined .Bandaged}}<p class="meta">{{if .Failed}}{{plural .Failed "fix"}} not healed yet (the re-check still finds the problem). {{end}}{{if .Declined}}{{.Declined}} declined. {{end}}{{if .Bandaged}}{{plural .Bandaged "bandage"}} on.{{end}}</p>{{end}}{{end}}
+
+  <h2>Fix list</h2>
+  {{if not .FixList}}<p class="ok">No confirmed issues.</p>{{end}}
+  {{range .FixList}}
+  <div class="item">
+    <div class="row">
+      <span class="rank">#{{.Rank}}</span>
+      <span class="sev {{.Severity}}">{{upper .Severity}}</span>
+      <h3>{{.Title}}</h3>
+      <span class="skill">{{.Skill}}</span>
+      <span class="right">{{plural .CellCount "cell"}}{{if .Healed}} · {{.Healed}} healed{{end}}</span>
+    </div>
+    {{if .SuggestedFix}}<div class="fix muted">{{.SuggestedFix}}</div>{{end}}
+    <ul class="occ">
+      {{range .Occurrences}}<li><span class="mono">{{.Cell}}</span>{{if .Fix}}<span class="state {{.Fix.State}}">{{fixLabel .Fix}}</span>{{end}}</li>{{end}}
+    </ul>
+  </div>
+  {{end}}
+
+  {{if .Cells}}
+  <h2>By cell</h2>
+  {{range .Cells}}
+  <div class="item">
+    <div class="row">
+      <span class="mono"><b>{{.Key}}</b></span>
+      <span class="state {{.State}}">{{label .State}}</span>
+      <span class="right">worst: {{.Worst}}</span>
+    </div>
+    {{range .Findings}}
+    <div style="margin-top:10px">
+      <div class="row">
+        <span class="sev {{.Severity}}">{{upper .Severity}}</span>
+        <span>{{.Title}}</span>
+        <span class="skill">{{.Skill}}</span>
+        {{if .Fix}}<span class="right"><span class="state {{.Fix.State}}">{{fixLabel .Fix}}</span></span>{{end}}
+      </div>
+      {{if .Evidence}}<ul class="ev">{{range $i, $e := .Evidence}}{{if lt $i 5}}<li>{{$e}}</li>{{end}}{{end}}</ul>{{end}}
+      {{if .Fix}}<div class="meta" style="margin-top:4px">Fix ({{.Fix.Action}}): {{.Fix.Summary}}</div>
+      {{else if .SuggestedFix}}<div class="meta" style="margin-top:4px">Fix: {{.SuggestedFix}}</div>{{end}}
+      {{if .Bandage}}<div class="meta">Bandage ({{.Bandage.Action}}): {{fixLabel .Bandage}}</div>{{end}}
+      {{if .Reason}}<div class="meta">Verified by {{.VerifiedBy}}: {{.Reason}}</div>{{end}}
+    </div>
+    {{end}}
+  </div>
+  {{end}}
+  {{end}}
+
+  <footer>Swarm report v{{.Version}}. "Healed" means a bee checked the cell again after the fix and no longer found the problem.</footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,12 @@
+name: axe
+description: Accessibility (WCAG 2.1 A/AA) checks with axe-core in headless Chromium
+runner: container
+image: swarm-skill-browser:dev
+build: ../browser     # shared with the lighthouse skill; built if missing
+command: ["/app/axe.mjs"]
+cell_types: [page]
+timeout: 90s
+network: true         # loads the live page
+memory: 1024m
+cpus: "1"
+pids: 512
