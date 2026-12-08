@@ -160,11 +160,12 @@ Every confirmed finding gets a **fix**, and some also a **bandage** (temporary p
 | empty text (`empty-text`) | hide section (bandage), write text | engine | rules; you write the text |
 | missing or weak meta description (`seo-tags`) | write meta description | you, on your site | bee model (a ready-to-paste tag) |
 | other head tags (`seo-tags`) | edit page head | you | rules |
-| anything else (broken links, headings, images, redirect chains, speed, HTTPS, certificate, sitemap, robots.txt, Lighthouse, axe) | manual fix | you | rules (the skill's advice) |
+| anything else (broken links, headings, images, redirect chains, speed, HTTPS, certificate, sitemap, robots.txt, Lighthouse, axe, AI bees) | manual fix, with a fix pack | you | rules (and the bee model for a title or h1) |
 | code issue (`semgrep`, `access-control`, `gitleaks`) | fix code | engine, as a new branch | queen model, proven by a test in the sandbox |
 | vulnerable package (`osv-scanner`) | upgrade dependency | engine, as a new branch | rules (npm), proven by the test suite |
 | leaked secret (`gitleaks`) | rotate secret (bandage) | you | rules |
 
+- **Fix packs** (`engine/fixpack`, website missions): every website fix carries a pack with what the owner or their developer needs on any site. HTML to paste (a new title, description or h1, the noindex tag to delete, h1s to turn into h2s, heading levels, links pointed at the live page, https:// addresses, alt text and rewrites from the AI bees, a canonical link for near-duplicates); files to download (optimised images, re-encoded and scaled to twice the shown width, plus WebP copies from `cwebp`; a corrected robots.txt with typos fixed, orphan rules grouped, blocked stylesheets and scripts allowed and a Sitemap line; a corrected sitemap.xml without broken, blocked or off-site URLs, with redirects replaced and missing live pages added); Apache and Nginx rules (one-step redirects to the closest live page or the final address, HTTPS and HSTS, compression, browser caching, TLS 1.2+, removing an X-Robots-Tag header); and a drafted message to the host for what only the host can fix (a slow or failing server, certificates, TLS, turning on HTTPS). Every pack has steps. All of it is built by rules, free; only a new title or h1 uses the bee model. Files download from `GET /api/fixes/{id}/files/{name}`; the live view and `report.html` show the packs.
 - **Policy:** a mission lists actions under `policy.automatic`; everything else waits for approval. On top of that the engine only automates what it applies itself and what rules prepared: text written by a model, text you must write, and changes to your website always wait for you. Unknown action names are logged at startup.
 - **Proof:** after a fix is applied, a bee runs the finding's skill again: on the cell's new content, or for a page on the page loaded again (same allowlist, robots.txt and private-address rules as the crawl; links are only re-checked for broken-link findings). Healed means the same problem (same skill and title, numbers aside) is gone; the result is stored with the fix and shown in the UI and report. "Not healed" keeps what the re-check still finds; you can re-check again after another change.
 - **Order:** automatic fixes go first on a cell, so the others are prepared against the content they leave. If a cell's content changed after a fix was prepared (another fix landed first), a rules-made fix is redone; a model-written one goes back to you for approval.
@@ -233,7 +234,8 @@ engine/
   testset/     test-set answer keys and scoring (cmd/score runs it)
   events/      Postgres NOTIFY publisher and the hub that fans events out
   heal/        fix actions, policy decision, rules-made fixes, model-written text
-  aiskill/     AI bee skills (access-control), spending the run budget
+  aiskill/     AI bee skills (access-control, website AI bees), spending the run budget
+  fixpack/     website fix packs: HTML, optimised files, server rules, host messages
 api/           HTTP handlers, SSE live stream (live.go)
 skills/        container skills: skill.yaml + Dockerfile (browser/ is a shared image for lighthouse and axe)
 missions/      YAML mission definitions

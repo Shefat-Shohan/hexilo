@@ -80,3 +80,22 @@ func TestSiteRoutes(t *testing.T) {
 		t.Fatalf("zip without a site: %d", rec.Code)
 	}
 }
+
+func TestPackFile(t *testing.T) {
+	files := memFiles{"fixpacks/run_3/finding_9/robots.txt": "User-agent: *\n", "fixpacks/run_3/finding_9/other.txt": "x"}
+	h := (&Server{Files: files, Runs: fakeRuns{}}).Handler()
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec
+	}
+	rec := get("/api/fixes/7/files/robots.txt")
+	if rec.Code != 200 || rec.Body.String() != "User-agent: *\n" || !strings.Contains(rec.Header().Get("Content-Disposition"), `filename="robots.txt"`) {
+		t.Fatalf("file: %d %q %q", rec.Code, rec.Body.String(), rec.Header())
+	}
+	for _, p := range []string{"/api/fixes/7/files/other.txt", "/api/fixes/8/files/robots.txt", "/api/fixes/7/files/..%2Frobots.txt"} {
+		if rec := get(p); rec.Code != 404 {
+			t.Fatalf("%s: %d", p, rec.Code)
+		}
+	}
+}

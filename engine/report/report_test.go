@@ -1,6 +1,8 @@
 package report
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,5 +70,28 @@ func TestBuildRanksAndGroups(t *testing.T) {
 func TestNormTitle(t *testing.T) {
 	if NormTitle("Title  is (88 chars)") != NormTitle("title is (7 chars)") {
 		t.Fatal("digits or spacing split a group")
+	}
+}
+
+func TestFixPackInReport(t *testing.T) {
+	run := &store.Run{ID: 7, MissionName: "website-health", State: "completed"}
+	cells := []store.Cell{{ID: 1, Key: "https://s/robots.txt", State: "fix_ready"}}
+	findings := []store.Finding{{ID: 5, CellID: 1, Skill: "robots-txt", Severity: "low", Title: "robots.txt does not name the sitemap", State: "confirmed"}}
+	fixes := []store.Fix{{ID: 9, FindingID: 5, Kind: "fix", Action: "manual fix", Apply: "manual", State: "proposed",
+		Pack: []byte(`{"files":[{"name":"robots.txt","label":"Corrected robots.txt","mime":"text/plain","bytes":40}],
+			"server":[{"server":"nginx","label":"x","code":"gzip on;"}],"host_message":{"subject":"Hi","body":"<b>body</b>"},"steps":["Upload it"]}`)}}
+	r := Build(run, "https://s/", cells, findings, fixes, time.Unix(0, 0))
+	if r.Summary.FixPacks != 1 || r.Summary.FixPacksReady != 1 || r.Cells[0].Findings[0].Fix.Pack == nil {
+		t.Fatalf("summary: %+v", r.Summary)
+	}
+	var b bytes.Buffer
+	if err := WriteHTML(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{`href="/api/fixes/9/files/robots.txt"`, "Nginx: x", "gzip on;", "&lt;b&gt;body&lt;/b&gt;", "<li>Upload it</li>"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q", want)
+		}
 	}
 }

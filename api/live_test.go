@@ -38,7 +38,13 @@ func (fakeRuns) ListCellFindings(context.Context, int64, int64) ([]store.Finding
 	return nil, nil
 }
 func (fakeRuns) ListFixes(context.Context, int64, int64) ([]store.Fix, error) { return nil, nil }
-func (fakeRuns) CellCosts(context.Context, int64) ([]store.CellCost, error)   { return nil, nil }
+func (fakeRuns) GetFix(_ context.Context, id int64) (*store.Fix, error) {
+	if id != 7 {
+		return nil, store.ErrNotFound
+	}
+	return &store.Fix{ID: 7, RunID: 3, FindingID: 9, Pack: []byte(`{"files":[{"name":"robots.txt"}],"steps":[]}`)}, nil
+}
+func (fakeRuns) CellCosts(context.Context, int64) ([]store.CellCost, error) { return nil, nil }
 func (fakeRuns) RecentLog(context.Context, int64, int) ([]store.LogLine, error) {
 	return []store.LogLine{{ID: 3, Level: "info", Msg: "Hive mapped"}}, nil
 }

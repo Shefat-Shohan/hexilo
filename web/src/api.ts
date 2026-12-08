@@ -179,11 +179,21 @@ export type Fix = {
   decided_by?: string;
   proof?: Proof;
   change?: CodeChange;
+  pack?: FixPack;
   error?: string;
   created_at: string;
   decided_at?: string;
   applied_at?: string;
   checked_at?: string;
+};
+
+// A website fix pack: what the owner needs to fix it on any site.
+export type FixPack = {
+  html?: { label: string; code: string; replace?: string }[];
+  files?: { name: string; label: string; mime: string; bytes: number; original_bytes?: number }[];
+  server?: { server: "apache" | "nginx"; label: string; code: string }[];
+  host_message?: { subject: string; body: string };
+  steps: string[];
 };
 
 // One run of a repository's tests in the sandbox.

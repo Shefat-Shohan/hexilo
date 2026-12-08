@@ -30,6 +30,7 @@ priority: inlinks
 skills: [seo-tags, broken-links]
 bees: 4
 verify: { mode: rules }
+heal: { fix: the change to make on your site }
 `
 
 // TestWebsiteRunEndToEnd crawls the fixture site and checks the ranked report.
@@ -123,6 +124,22 @@ func TestWebsiteRunEndToEnd(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("broken link %s not reported (evidence: %v)", want, dead)
 		}
+	}
+
+	// Every website fix carries a fix pack; internal 404s get redirect rules.
+	fixes, err := e.Store.ListFixes(ctx, runID, 0)
+	if err != nil || len(fixes) == 0 {
+		t.Fatalf("fixes: %v %d", err, len(fixes))
+	}
+	redirects := false
+	for _, f := range fixes {
+		if f.Kind == "fix" && len(f.Pack) == 0 {
+			t.Fatalf("fix %d (%s) has no pack", f.ID, f.Action)
+		}
+		redirects = redirects || strings.Contains(string(f.Pack), "Redirect 301 ")
+	}
+	if !redirects {
+		t.Fatal("no redirect rules in any pack")
 	}
 
 	// The report was also saved to storage.

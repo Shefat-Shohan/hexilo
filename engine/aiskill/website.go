@@ -201,6 +201,7 @@ const (
 	maxAltImages  = 4
 	maxImageBytes = 4 << 20
 	maxAltLen     = 125
+	altSure       = 0.6 // suggestions below this are flagged for checking
 )
 
 // junkAlt matches alt text that says nothing about the image.
@@ -211,7 +212,8 @@ For each numbered image:
 - "decorative": true if it adds nothing a reader would miss (a divider, a background texture, an icon next to text that says the same). Its alt should then be empty.
 - "alt": otherwise, what the image shows that matters on this page, in up to 125 characters. Do not start with "image of" or "picture of". Use the page's language. Name people only if the page names them.
 - "current_ok": true if the image's current alt text (given with it) already describes it well enough.
-Use the page digest only to understand what the page is about.` + pageRules
+Describe what is actually visible in each image. Use the page digest only to understand what the page is about: never describe the page instead of the image, and if an image does not seem to match the page, describe the image anyway.
+"confidence" is how sure you are of your alt text.` + pageRules
 
 var altTextSchema = map[string]any{
 	"type": "object", "additionalProperties": false, "required": []string{"images"},
@@ -278,7 +280,9 @@ func altText(ctx context.Context, p llm.Provider, c skill.Cell, content []byte) 
 		return nil, err
 	}
 	var missing, junk []string
-	confMissing, confJunk := 0.0, 0.0
+	// The finding is certain (no alt, or junk alt, is a rule); the model's
+	// confidence is about its suggestions, so unsure ones are flagged instead.
+	unsure := false
 	for _, a := range out.Images {
 		if a.Index < 1 || a.Index > len(sent) {
 			continue
@@ -295,26 +299,30 @@ func altText(ctx context.Context, p llm.Provider, c skill.Cell, content []byte) 
 		switch {
 		case im.missing:
 			missing = append(missing, line)
-			confMissing = max(confMissing, clamp(a.Confidence))
+			unsure = unsure || clamp(a.Confidence) < altSure
 		case !a.CurrentOK:
 			junk = append(junk, fmt.Sprintf("%s (now %s)", line, quote(im.alt)))
-			confJunk = max(confJunk, clamp(a.Confidence))
+			unsure = unsure || clamp(a.Confidence) < altSure
 		}
+	}
+	check := ""
+	if unsure {
+		check = " Check them against the images first: the model was unsure of some."
 	}
 	var fs []skill.Finding
 	if len(junk) > 0 {
 		fs = append(fs, skill.Finding{Severity: "low",
 			Title:        fmt.Sprintf("%d image(s) have alt text that does not describe the image", len(junk)),
 			Evidence:     junk,
-			SuggestedFix: "Replace the alt text with the suggestions:\n" + strings.Join(stripNow(junk), "\n"),
-			Confidence:   confJunk})
+			SuggestedFix: "Replace the alt text with the suggestions." + check + "\n" + strings.Join(stripNow(junk), "\n"),
+			Confidence:   0.9})
 	}
 	if len(missing) > 0 {
 		fs = append(fs, skill.Finding{Severity: "info",
 			Title:        fmt.Sprintf("Suggested alt text for %d image(s) without it", len(missing)),
 			Evidence:     missing,
-			SuggestedFix: "Add the alt attribute to each image (empty alt for decorative images):\n" + strings.Join(missing, "\n"),
-			Confidence:   confMissing})
+			SuggestedFix: "Add the alt attribute to each image (empty alt for decorative images)." + check + "\n" + strings.Join(missing, "\n"),
+			Confidence:   0.9})
 	}
 	return fs, nil
 }

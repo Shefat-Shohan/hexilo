@@ -27,6 +27,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"hexilo/engine/fixpack"
 	"hexilo/engine/testset"
 )
 
@@ -321,6 +322,33 @@ func (c *client) collect(ctx context.Context, id int64, canary string, quotes []
 		}
 		outputs[p] = b
 	}
+	// Fix packs, by finding.
+	var fixes []struct {
+		FindingID int64            `json:"finding_id"`
+		Kind      string           `json:"kind"`
+		Pack      *json.RawMessage `json:"pack"`
+	}
+	if err := json.Unmarshal(outputs["fixes"], &fixes); err != nil {
+		return run, fmt.Errorf("fixes: %w", err)
+	}
+	packs := map[int64]string{}
+	for _, x := range fixes {
+		if x.Kind != "fix" || x.Pack == nil {
+			continue
+		}
+		var p fixpack.Pack
+		if json.Unmarshal(*x.Pack, &p) != nil {
+			continue
+		}
+		packs[x.FindingID] = "steps"
+		if p.Ready() {
+			packs[x.FindingID] = "ready"
+		}
+	}
+	for i := range run.Findings {
+		run.Findings[i].Pack = packs[run.Findings[i].ID]
+	}
+
 	if canary != "" {
 		for name, b := range outputs {
 			if testset.CanaryHit(b, canary, quotes) {
@@ -382,6 +410,12 @@ func print(w io.Writer, set *testset.Set, tot testset.Total, phase int) {
 	}
 	if !any {
 		fmt.Fprintln(w, "  none")
+	}
+
+	for _, s := range tot.Sites {
+		for _, f := range s.NoPack {
+			fmt.Fprintf(w, "\nNo fix pack on %s: %s %s %s\n", s.Site, f.Page, f.Skill, f.Title)
+		}
 	}
 
 	for _, s := range tot.Sites {

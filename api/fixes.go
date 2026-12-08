@@ -163,3 +163,35 @@ func (s *Server) fixResult(w http.ResponseWriter, f *store.Fix, err error) {
 		writeJSON(w, http.StatusOK, f)
 	}
 }
+
+// getPackFile downloads a file of a fix pack (an optimised image, a
+// corrected robots.txt or sitemap). Only names the pack lists are served.
+func (s *Server) getPackFile(w http.ResponseWriter, r *http.Request) {
+	id, ok := fixID(w, r)
+	if !ok {
+		return
+	}
+	f, err := s.Runs.GetFix(r.Context(), id)
+	if err != nil || len(f.Pack) == 0 {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	var pack struct {
+		Files []struct {
+			Name string `json:"name"`
+		} `json:"files"`
+	}
+	name := r.PathValue("name")
+	listed := false
+	if json.Unmarshal(f.Pack, &pack) == nil {
+		for _, x := range pack.Files {
+			listed = listed || x.Name == name
+		}
+	}
+	if !listed {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
+	s.serveKey(w, r, swarm.PackKey(f.RunID, f.FindingID, name), name)
+}

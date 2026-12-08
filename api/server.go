@@ -42,6 +42,7 @@ type Runs interface {
 	ListCellFindings(ctx context.Context, runID, cellID int64) ([]store.Finding, error)
 	RecentLog(ctx context.Context, runID int64, limit int) ([]store.LogLine, error)
 	ListFixes(ctx context.Context, runID, cellID int64) ([]store.Fix, error)
+	GetFix(ctx context.Context, id int64) (*store.Fix, error)
 	CellCosts(ctx context.Context, runID int64) ([]store.CellCost, error)
 }
 

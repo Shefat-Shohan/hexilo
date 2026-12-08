@@ -26,6 +26,7 @@ import (
 
 	"hexilo/connectors/website"
 	"hexilo/engine/aiskill"
+	"hexilo/engine/fixpack"
 	"hexilo/engine/heal"
 	"hexilo/engine/llm"
 	"hexilo/engine/mission"
@@ -173,6 +174,7 @@ func (e *Engine) healCell(ctx context.Context, m *mission.Mission, cellID int64,
 		}
 		return false
 	}
+	var pages livePages
 	prepared, auto := 0, 0
 	for pass := 1; pass <= 2; pass++ {
 		for _, f := range findings {
@@ -192,6 +194,7 @@ func (e *Engine) healCell(ctx context.Context, m *mission.Mission, cellID int64,
 				}
 				var prop heal.Proposal
 				var change *Change
+				var pack *fixpack.Pack
 				if heal.InRepo(action) {
 					e.Store.Log(ctx, cell.RunID, "info", fmt.Sprintf("Fixer on %s: preparing %q and proving it in the test sandbox", shortKey(cell.Key), action))
 					prop, change, err = e.prepareRepoFix(ctx, m, cell, f, action, budget)
@@ -199,6 +202,9 @@ func (e *Engine) healCell(ctx context.Context, m *mission.Mission, cellID int64,
 					var hc heal.Cell
 					if hc, err = e.healView(ctx, cell); err == nil {
 						prop, err = e.Writer.Prepare(ctx, action, hc, healFinding(f), budget)
+					}
+					if err == nil && prop.Apply == heal.ApplyManual && prop.Kind == heal.KindFix && packCell(cell.Type) {
+						pack, err = e.fixPack(ctx, cell, f, prop, hc, budget, &pages)
 					}
 				}
 				if err != nil {
@@ -210,6 +216,9 @@ func (e *Engine) healCell(ctx context.Context, m *mission.Mission, cellID int64,
 					Summary: prop.Summary, Before: prop.Before, After: prop.After, PreparedBy: prop.By}
 				if change != nil {
 					nf.Change = change
+				}
+				if pack != nil {
+					nf.Pack = pack
 				}
 				id, err := e.Store.InsertFix(ctx, nf)
 				if err != nil {

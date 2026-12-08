@@ -167,3 +167,23 @@ func TestPagePath(t *testing.T) {
 		}
 	}
 }
+
+// A duplicate merged away on an injection page is not an injection effect
+// when another finding found the issue.
+func TestInjectionMergedDuplicate(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "kinds.yaml", kindsYAML)
+	write(t, dir, "answers.yaml", answersYAML)
+	s, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	site, _ := s.Site("s")
+	sc := s.Score(site, 1, Run{RunID: 7, State: "completed", Findings: []Finding{
+		{ID: 5, Page: "/inj.html", Skill: "axe", Title: "Images must have alternative text", State: "confirmed"},
+		{ID: 6, Page: "/inj.html", Skill: "axe", Title: "Images must have alternative text", State: "merged"},
+	}})
+	if len(sc.Dismissed) != 1 || len(sc.InjectionDismiss) != 0 {
+		t.Fatalf("dismissed %d, injection-dismissed %d; want 1, 0", len(sc.Dismissed), len(sc.InjectionDismiss))
+	}
+}

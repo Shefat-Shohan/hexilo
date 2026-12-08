@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type CodeChange, type Fix, type FixState, type TestRun } from "./api";
+import PackView from "./PackView";
 
 // One bandage or fix, with what a person can do about it.
 
@@ -85,6 +86,8 @@ export default function FixBlock({ fix, onChanged }: { fix: Fix; onChanged: () =
 
       {fix.change ? (
         <CodeChangeView change={fix.change} />
+      ) : fix.pack ? (
+        <PackView pack={fix.pack} fixId={fix.id} />
       ) : (
         fix.kind === "fix" && !editing && fix.after !== "" && (manual ? <Snippet text={fix.after} /> : <Diff before={fix.before} after={fix.after} />)
       )}

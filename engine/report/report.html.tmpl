@@ -38,6 +38,11 @@
   .state.failed { background: #fee2e2; color: #991b1b; }
   .ev { margin: 6px 0 0; padding: 0; list-style: none; }
   .ev li { font-family: ui-monospace, monospace; font-size: 11px; color: #52525b; background: var(--soft); border-radius: 4px; padding: 2px 6px; margin-top: 3px; word-break: break-word; }
+  .pack { margin: 6px 0 0; padding: 6px 8px; border-left: 3px solid var(--line); font-size: 12px; }
+  .pack h4 { margin: 6px 0 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .pack pre { margin: 2px 0 4px; padding: 6px; background: var(--soft); border-radius: 4px; font-size: 11px; white-space: pre-wrap; word-break: break-all; }
+  .pack .find { background: #fee2e2; }
+  .pack ol { margin: 2px 0; padding-left: 1.4em; }
   .ok { color: #065f46; }
   footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
   @media print {
@@ -101,6 +106,7 @@
       </div>
       {{if .Evidence}}<ul class="ev">{{range $i, $e := .Evidence}}{{if lt $i 5}}<li>{{$e}}</li>{{end}}{{end}}</ul>{{end}}
       {{if .Fix}}<div class="meta" style="margin-top:4px">Fix ({{.Fix.Action}}): {{.Fix.Summary}}</div>
+      {{with .Fix}}{{if .Pack}}{{template "pack" .}}{{end}}{{end}}
       {{else if .SuggestedFix}}<div class="meta" style="margin-top:4px">Fix: {{.SuggestedFix}}</div>{{end}}
       {{if .Bandage}}<div class="meta">Bandage ({{.Bandage.Action}}): {{fixLabel .Bandage}}</div>{{end}}
       {{if .Reason}}<div class="meta">Verified by {{.VerifiedBy}}: {{.Reason}}</div>{{end}}
@@ -114,3 +120,10 @@
 </main>
 </body>
 </html>
+{{define "pack"}}<div class="pack">
+  {{with .Pack.HTML}}<h4>Paste into your page</h4>{{range .}}<div class="meta">{{.Label}}</div>{{if .Replace}}<pre class="find">find: {{.Replace}}</pre>{{end}}{{if .Code}}<pre>{{.Code}}</pre>{{else}}<div class="meta">…and delete it.</div>{{end}}{{end}}{{end}}
+  {{$id := .ID}}{{with .Pack.Files}}<h4>Download</h4><ul class="ev">{{range .}}<li><a href="/api/fixes/{{$id}}/files/{{.Name}}">{{.Name}}</a> · {{.Label}}</li>{{end}}</ul>{{end}}
+  {{with .Pack.Server}}<h4>Server rules</h4>{{range .}}<div class="meta">{{if eq .Server "apache"}}Apache{{else}}Nginx{{end}}: {{.Label}}</div><pre>{{.Code}}</pre>{{end}}{{end}}
+  {{with .Pack.HostMessage}}<h4>Message to your host</h4><div class="meta">Subject: {{.Subject}}</div><pre>{{.Body}}</pre>{{end}}
+  {{with .Pack.Steps}}<h4>Steps</h4><ol>{{range .}}<li>{{.}}</li>{{end}}</ol>{{end}}
+</div>{{end}}

@@ -56,6 +56,7 @@ type Fix struct {
 	DecidedBy  *string         `json:"decided_by,omitempty"`
 	Proof      json.RawMessage `json:"proof,omitempty"`
 	Change     json.RawMessage `json:"change,omitempty"` // code fixes: files, proof test, diff, test runs, branch
+	Pack       json.RawMessage `json:"pack,omitempty"`   // website fixes: the fix pack (engine/fixpack)
 	Error      *string         `json:"error,omitempty"`
 	CreatedAt  time.Time       `json:"created_at"`
 	DecidedAt  *time.Time      `json:"decided_at,omitempty"`
@@ -69,10 +70,11 @@ type NewFix struct {
 	Kind, Action, Apply, Policy        string
 	Summary, Before, After, PreparedBy string
 	Change                             any // nil, or a code change (stored as JSON)
+	Pack                               any // nil, or a fix pack (stored as JSON)
 }
 
 const fixCols = `x.id, x.run_id, x.cell_id, c.key, x.finding_id, x.kind, x.action, x.apply, x.policy, x.state,
-	x.summary, x.before, x.after, x.before_ref, x.after_ref, x.prepared_by, x.decided_by, x.proof, x.change, x.error,
+	x.summary, x.before, x.after, x.before_ref, x.after_ref, x.prepared_by, x.decided_by, x.proof, x.change, x.pack, x.error,
 	x.created_at, x.decided_at, x.applied_at, x.checked_at`
 
 func scanFixes(rows pgx.Rows) ([]Fix, error) {
@@ -80,7 +82,7 @@ func scanFixes(rows pgx.Rows) ([]Fix, error) {
 		var f Fix
 		err := r.Scan(&f.ID, &f.RunID, &f.CellID, &f.CellKey, &f.FindingID, &f.Kind, &f.Action, &f.Apply, &f.Policy,
 			&f.State, &f.Summary, &f.Before, &f.After, &f.BeforeRef, &f.AfterRef, &f.PreparedBy, &f.DecidedBy,
-			&f.Proof, &f.Change, &f.Error, &f.CreatedAt, &f.DecidedAt, &f.AppliedAt, &f.CheckedAt)
+			&f.Proof, &f.Change, &f.Pack, &f.Error, &f.CreatedAt, &f.DecidedAt, &f.AppliedAt, &f.CheckedAt)
 		return f, err
 	})
 }
@@ -89,16 +91,23 @@ func scanFixes(rows pgx.Rows) ([]Fix, error) {
 // so a retried heal stage does not duplicate them: it returns 0 if one exists.
 func (s *Store) InsertFix(ctx context.Context, n NewFix) (int64, error) {
 	var id int64
-	var change []byte
-	if n.Change != nil {
-		var err error
-		if change, err = json.Marshal(n.Change); err != nil {
+	var change, pack []byte
+	for _, x := range []struct {
+		v   any
+		out *[]byte
+	}{{n.Change, &change}, {n.Pack, &pack}} {
+		if x.v == nil {
+			continue
+		}
+		b, err := json.Marshal(x.v)
+		if err != nil {
 			return 0, err
 		}
+		*x.out = b
 	}
-	err := s.Pool.QueryRow(ctx, `INSERT INTO fixes (run_id, cell_id, finding_id, kind, action, apply, policy, summary, before, after, prepared_by, change)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (finding_id, kind) DO NOTHING RETURNING id`,
-		n.RunID, n.CellID, n.FindingID, n.Kind, n.Action, n.Apply, n.Policy, n.Summary, n.Before, n.After, n.PreparedBy, change).Scan(&id)
+	err := s.Pool.QueryRow(ctx, `INSERT INTO fixes (run_id, cell_id, finding_id, kind, action, apply, policy, summary, before, after, prepared_by, change, pack)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (finding_id, kind) DO NOTHING RETURNING id`,
+		n.RunID, n.CellID, n.FindingID, n.Kind, n.Action, n.Apply, n.Policy, n.Summary, n.Before, n.After, n.PreparedBy, change, pack).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
 	}

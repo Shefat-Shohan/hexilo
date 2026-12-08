@@ -29,6 +29,7 @@ func (s *Server) siteRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/runs/{id}/site/{path...}", s.getSiteFile)
 	mux.HandleFunc("GET /api/runs/{id}/design/{name}", s.getDesignFile)
 	mux.HandleFunc("GET /api/runs/{id}/site.zip", s.getSiteZip)
+	mux.HandleFunc("GET /api/fixes/{id}/files/{name}", s.getPackFile)
 }
 
 // cleanPath accepts a relative path inside the site, without "..".

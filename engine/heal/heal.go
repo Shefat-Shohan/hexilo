@@ -366,3 +366,25 @@ func plural(n int) string {
 
 // ErrNeedsInput is returned when a fix is approved without the text it needs.
 var ErrNeedsInput = errors.New("heal: this fix needs text before it can be approved")
+
+// WriteHead writes one head element for a page's fix pack: "title",
+// "description" or "h1". It returns "" when there is no model or budget.
+func (w *Writer) WriteHead(ctx context.Context, budget queen.Budget, field string, c Cell) (string, error) {
+	system, ok := headSystems[field]
+	if !ok {
+		return "", fmt.Errorf("heal: no writer for %q", field)
+	}
+	text, _, err := w.write(ctx, budget, system, metaPrompt(c))
+	return text, err
+}
+
+var headSystems = map[string]string{
+	"description": metaSystem,
+	"title": `You write the <title> for one web page: up to 60 characters, specific
+to this page (not the same as the site's other pages), saying what it offers,
+with the brand at the end after " | " if there is room. Use the page's own
+language and only what the page says. Return the text only (no tags) in "text".`,
+	"h1": `You write the main <h1> heading for one web page: a short heading that
+names the page's main topic, in the page's own language, using only what the
+page says. Return the text only (no tags) in "text".`,
+}

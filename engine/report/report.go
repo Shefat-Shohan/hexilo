@@ -8,11 +8,13 @@
 package report
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 	"time"
 	"unicode"
 
+	"hexilo/engine/fixpack"
 	"hexilo/engine/store"
 )
 
@@ -45,6 +47,8 @@ type Summary struct {
 	Merged         int            `json:"merged"`
 	BySeverity     map[string]int `json:"by_severity"`
 	Fixes          int            `json:"fixes"`
+	FixPacks       int            `json:"fix_packs"`       // fixes with a fix pack
+	FixPacksReady  int            `json:"fix_packs_ready"` // ...that hold something ready to use (HTML, files, rules, a message)
 	Healing        Healing        `json:"healing"`
 }
 
@@ -61,11 +65,12 @@ type Healing struct {
 
 // FixRef is the state of a finding's fix or bandage.
 type FixRef struct {
-	ID      int64  `json:"id"`
-	Action  string `json:"action"`
-	Apply   string `json:"apply"`
-	State   string `json:"state"`
-	Summary string `json:"summary"`
+	ID      int64         `json:"id"`
+	Action  string        `json:"action"`
+	Apply   string        `json:"apply"`
+	State   string        `json:"state"`
+	Summary string        `json:"summary"`
+	Pack    *fixpack.Pack `json:"pack,omitempty"` // website fixes
 }
 
 // FixItem is one problem to fix, wherever it occurs.
@@ -138,6 +143,16 @@ func Build(run *store.Run, target string, cells []store.Cell, findings []store.F
 	fixOf, bandageOf := map[int64]*FixRef{}, map[int64]*FixRef{}
 	for _, x := range fixes {
 		ref := &FixRef{ID: x.ID, Action: x.Action, Apply: x.Apply, State: x.State, Summary: x.Summary}
+		if len(x.Pack) > 0 {
+			var p fixpack.Pack
+			if json.Unmarshal(x.Pack, &p) == nil {
+				ref.Pack = &p
+				r.Summary.FixPacks++
+				if p.Ready() {
+					r.Summary.FixPacksReady++
+				}
+			}
+		}
 		if x.Kind == "bandage" {
 			bandageOf[x.FindingID] = ref
 			if x.State == "applied" {
